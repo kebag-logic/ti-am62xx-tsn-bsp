@@ -1,0 +1,451 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: realtek: RTL8211F: one bad read does not change a polled link
+
+Untested on hardware: no board of this repository has an RTL8211F yet. A
+model checks the driver's part (validation/pb2-tsn/test-rtl8211f-poll.py).
+
+On the AM62x the MDIO bus is driven by software (davinci_mdio's manual
+mode). A read the PHY does not answer returns 0xffff, and others came back
+shifted by a bit on a board with a DP83867. Neither is an error, and phylib
+acts on each value at once:
+
+- BMCR 0xffff has the autonegotiation restart bit set, so the link goes
+  down until the next poll, and every stream with it.
+- PHYSR gives the speed and duplex. phylib gives them to the MAC only as
+  the link comes up, so one bad read then leaves the MAC at a wrong speed
+  for as long as the link is up.
+- STAT1000 0xffff shows a failed choice of master and slave. phylib then
+  stops the PHY until the port is opened again.
+
+So a value that would change the link is asked for again first:
+
+- The link was up, and BMCR or BMSR says no. BMCR, BMSR and PHYSR are read
+  again, up to three times. The link stays up if all three of one round say
+  so: no restart, the link up and autonegotiation complete, and the mode
+  the MAC has.
+- The link comes up. Two reads of PHYSR running must show the link at the
+  same mode, in the same role, else it stays down for this poll.
+- The link stays up, but PHYSR has another mode or role. If two reads
+  running say so, a new role is shown to user space. For a new mode the
+  link goes down for one poll, and phylib gives it to the MAC at the next.
+- The link comes up, and STAT1000 shows a failed choice of master and
+  slave that cannot be one: with a reserved bit, as in 0xffff, or with no
+  offer of 1000 Mb/s by the partner, as in 0xf001, a master's 0x7800 that
+  came a bit late. It is read once more, and the link stays down for this
+  poll, however often that happens. A read clears the fault bit, so the
+  first readable read of the partner's status decides. A failed choice in
+  it stops the PHY at once, as in mainline, without mainline's second read
+  of CTRL1000.
+
+After three polls held down running for PHYSR, the link comes up without
+its link bit, which only U-Boot names. BMSR must show the link up and
+autonegotiation complete, and PHYSR a speed of this chip, each in two of
+three reads. So a chip whose link bit is elsewhere comes up late, not
+never. Without such a speed the link stays down.
+
+A link lost and back at the same mode between two polls stays up, as the
+DP83867's does. A real loss is seen at the same poll as before, or at the
+next one if a bad read falls into it. With the link up and nothing wrong, a
+poll makes the same three reads as before.
+
+The role that the user set (CTRL1000) is read only without a link. If it is
+not the one read before, it is read again.
+
+Two limits, both as in mainline:
+
+- A master whose partner offers 1000 Mb/s half duplex too: 0x7c00 a bit
+  late is 0xf801, and nothing in it shows that it is wrong. It stops the
+  PHY.
+- phylib's read of STAT1000 for the role comes first. A fault that this
+  read clears is not seen at this poll.
+
+Only a polled, autonegotiated RTL8211F is concerned (001cc916). With an
+interrupt or a forced link its reads are mainline's. The DP83867 has its
+own guards (patches 0048 to 0050, 0052, 0053, 0056, 0061 and 0063), which
+stay as they are.
+
+What is not here: the reset of a PHY that stops answering, which the
+DP83867 has.
+
+Sources: PHYSR's speed, duplex and master bits are this driver's. Its link
+bit is U-Boot's MIIM_RTL8211F_PHYSTAT_LINK (drivers/net/phy/realtek.c).
+That a PHY returns BMCR's reserved bits as 0 is IEEE 802.3, 22.2.4.1. For
+STAT1000 it calls bits 9:8 reserved and no more (40.5.1.1): if a chip has
+one of them set, a real fault holds the link down and does not stop the
+PHY. The fault bit, cleared by a read, is there too.
+
+Four counters in ethtool --phy-statistics, read without an MDIO access:
+link_down_ignored, link_up_held, link_up_unconfirmed, link_mode_corrected.
+---
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -344,6 +344,13 @@
+ 	u16 phycr1;		/* PHYCR1 and PHYCR2 as the reset left them */
+ 	u16 phycr2;
+ 	bool pme_off;		/* the wake-up events are disabled */
++	/* rtl8211f, polled */
++	int physr;		/* as last taken for the link that is up, or -1 */
++	unsigned int link_up_holds;	/* polls held running, for PHYSR */
++	u64 link_down_ignored;
++	u64 link_up_held;
++	u64 link_up_unconfirmed;
++	u64 link_mode_corrected;
+ };
+ 
+ struct rtl8261x_priv {
+@@ -2067,6 +2074,343 @@
+ 	return 0;
+ }
+ 
++/* The RTL8211F, polled. The MDIO bus of the AM62x is driven by software. A read
++ * the chip does not answer gives 0xffff, others come back shifted by a bit, and
++ * none of them is an error. phylib acts on each value at once. So a value that
++ * would change the link is asked for again before it does.
++ *
++ * PHYSR's link bit is not in this driver's list: U-Boot has it, for this chip
++ * (MIIM_RTL8211F_PHYSTAT_LINK).
++ */
++#define RTL8211F_PHYSR_LINK		BIT(2)
++#define RTL8211F_PHYSR_MODE		(RTL_PHYSR_SPEED_MASK | RTL_PHYSR_DUPLEX)
++#define RTL8211F_PHYSR_USED		(RTL8211F_PHYSR_LINK | RTL8211F_PHYSR_MODE | \
++					 RTL_PHYSR_MASTER)
++/* BMCR bits that a PHY returns as 0 (IEEE 802.3, 22.2.4.1) */
++#define RTL8211F_BMCR_RESERVED		GENMASK(4, 0)
++/* polls running that may keep a link down which no two PHYSR reads confirm */
++#define RTL8211F_LINK_UP_HOLDS		3
++
++static bool rtl8211f_physr_has_speed(int physr)
++{
++	return physr >= 0 && (physr & RTL_PHYSR_SPEED_MASK) <= 0x0020;
++}
++
++/* The mode of a PHYSR value that shows the link up at 10, 100 or 1000 Mb/s, as
++ * its speed and duplex bits; else -1. All ones is none of these speeds.
++ */
++static int rtl8211f_physr_mode(int physr)
++{
++	if (!rtl8211f_physr_has_speed(physr) || !(physr & RTL8211F_PHYSR_LINK))
++		return -1;
++	return physr & RTL8211F_PHYSR_MODE;
++}
++
++/* A PHYSR value with a mode, and with the mode and the role of the read before
++ * it; or -1
++ */
++static int rtl8211f_confirmed_physr(struct phy_device *phydev)
++{
++	int i, physr, last = -1;
++
++	for (i = 0; i <= RTL8211F_READS; i++) {
++		physr = phy_read(phydev, RTL_PHYSR);
++		if (rtl8211f_physr_mode(physr) >= 0 && last >= 0 &&
++		    !((physr ^ last) & RTL8211F_PHYSR_USED))
++			return physr;
++		last = physr;
++	}
++	return -1;
++}
++
++/* PHYSR of a chip that does not show the link there as this driver expects, or
++ * -1. The link is up all the same if BMSR says so, and PHYSR shows a speed. Each
++ * value is one that two of three reads give: a missed read is no link.
++ */
++static int rtl8211f_unconfirmed_physr(struct phy_device *phydev)
++{
++	int bmsr = rtl8211f_read_twice(phydev, MII_BMSR);
++	int physr = rtl8211f_read_twice(phydev, RTL_PHYSR);
++
++	if (bmsr < 0 || !(bmsr & BMSR_LSTATUS) || !(bmsr & BMSR_ANEGCOMPLETE) ||
++	    !rtl8211f_physr_has_speed(physr))
++		return -1;
++	return physr;
++}
++
++/* The link was up, and this poll's BMCR or BMSR says that it is not. It is if
++ * all three registers say so together: no restart of autonegotiation, the link
++ * up and autonegotiation complete, and the mode that the MAC has, or no mode as
++ * when the link came up. The first read of BMSR took its latched link bit, so
++ * this one shows the link as it is.
++ */
++static bool rtl8211f_link_still_up(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++	int i, bmcr, bmsr, mode;
++
++	for (i = 0; i < RTL8211F_READS; i++) {
++		bmcr = phy_read(phydev, MII_BMCR);
++		bmsr = phy_read(phydev, MII_BMSR);
++		mode = rtl8211f_physr_mode(phy_read(phydev, RTL_PHYSR));
++		if (bmcr >= 0 &&
++		    !(bmcr & (RTL8211F_BMCR_RESERVED | BMCR_ANRESTART)) &&
++		    bmsr >= 0 && bmsr != 0xffff && bmsr & BMSR_LSTATUS &&
++		    bmsr & BMSR_ANEGCOMPLETE &&
++		    mode == rtl8211f_physr_mode(priv->physr))
++			return true;
++	}
++	return false;
++}
++
++/* What genphy_read_status leaves for a link that is down; the role set by the
++ * user stays as last read. Not asked of it: its next read of BMSR may show the
++ * link back, and phylib would never see it down.
++ */
++static void rtl8211f_set_link_down(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++
++	phydev->link = 0;
++	phydev->speed = SPEED_UNKNOWN;
++	phydev->duplex = DUPLEX_UNKNOWN;
++	phydev->master_slave_state = MASTER_SLAVE_STATE_UNKNOWN;
++	phydev->pause = 0;
++	phydev->asym_pause = 0;
++	linkmode_zero(phydev->lp_advertising);
++	priv->physr = -1;
++}
++
++/* A poll of a link that was up */
++static int rtl8211f_poll_link_up(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++	int ret, physr;
++
++	ret = genphy_update_link(phydev);
++	if (ret)
++		return ret;
++	if (!phydev->link) {
++		if (!rtl8211f_link_still_up(phydev)) {
++			rtl8211f_set_link_down(phydev);
++			return 0;
++		}
++		phydev->link = 1;
++		phydev->autoneg_complete = 1;
++		priv->link_down_ignored++;
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "one read had the link down, the next ones up: it stays up\n");
++		return 0;
++	}
++
++	physr = phy_read(phydev, RTL_PHYSR);
++	if ((physr ^ priv->physr) & RTL8211F_PHYSR_USED) {
++		/* One bad read, or another role, or the MAC has another mode than
++		 * the link. phylib gives the MAC a mode only as the link comes up:
++		 * so down once for that.
++		 */
++		physr = rtl8211f_confirmed_physr(phydev);
++		if (physr < 0)
++			return 0;
++		if (rtl8211f_physr_mode(physr) !=
++		    rtl8211f_physr_mode(priv->physr)) {
++			rtl8211f_set_link_down(phydev);
++			priv->link_mode_corrected++;
++			dev_warn_ratelimited(&phydev->mdio.dev,
++					     "PHYSR 0x%04x: the link has a new speed or duplex\n",
++					     physr);
++			return 0;
++		}
++		priv->physr = physr;
++	}
++	rtlgen_decode_physr(phydev, physr);
++	return 0;
++}
++
++/* The link stays down for this poll */
++static int rtl8211f_hold_link(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++
++	rtl8211f_set_link_down(phydev);
++	priv->link_up_held++;
++	return 0;
++}
++
++/* Reserved by IEEE 802.3, which does not say how they read */
++#define RTL8211F_STAT1000_RESERVED	GENMASK(9, 8)
++
++/* genphy_read_lpa, which does not take a bad read of STAT1000 for a failed choice
++ * of master and slave. With the fault bit set, a value is not readable if a
++ * reserved bit is set too, as in all ones, or if the partner offers no 1000 Mb/s:
++ * then no role was to be chosen, and the word came shifted by a bit. A read clears
++ * the fault bit, so the first readable value here decides, whatever a later read
++ * shows. phylib's read for the role comes before: a fault that it takes is lost
++ * for this poll, as in mainline.
++ *
++ * Not told from a fault: 0x7c00 shifted to 0xf801, of a master whose partner
++ * offers 1000 Mb/s half duplex.
++ *
++ * Returns 1 if STAT1000 was not readable: the link cannot be judged at this poll.
++ */
++static int rtl8211f_read_lpa(struct phy_device *phydev)
++{
++	bool missed = false;
++	int stat, lpa, i;
++
++	if (phydev->autoneg != AUTONEG_ENABLE || !phydev->autoneg_complete ||
++	    !phydev->is_gigabit_capable)
++		return genphy_read_lpa(phydev);
++
++	for (i = 0; i < 2; i++) {
++		stat = phy_read(phydev, MII_STAT1000);
++		if (stat < 0)
++			return stat;
++		if (!(stat & LPA_1000MSFAIL))
++			break;
++		if (!(stat & RTL8211F_STAT1000_RESERVED) &&
++		    stat & (LPA_1000FULL | LPA_1000HALF)) {
++			phydev_err(phydev, "Master/Slave resolution failed, STAT1000 0x%04x\n",
++				   stat);
++			return -ENOLINK;
++		}
++		missed = true;
++	}
++	if (missed)
++		return 1;
++
++	mii_stat1000_mod_linkmode_lpa_t(phydev->lp_advertising, stat);
++	lpa = phy_read(phydev, MII_LPA);
++	if (lpa < 0)
++		return lpa;
++	mii_lpa_mod_linkmode_lpa_t(phydev->lp_advertising, lpa);
++	return 0;
++}
++
++/* genphy_read_master_slave, asked again if the role that the user set, in
++ * CTRL1000, is not the one read before: no poll of a link that is up reads it.
++ */
++static int rtl8211f_read_role(struct phy_device *phydev)
++{
++	int i, ret, last = phydev->master_slave_get;
++
++	for (i = 0; i < RTL8211F_READS; i++) {
++		ret = genphy_read_master_slave(phydev);
++		if (ret < 0 || phydev->master_slave_get == last)
++			return ret;
++		last = phydev->master_slave_get;
++	}
++	return 0;
++}
++
++/* genphy_read_status of an autonegotiated link that was down, with
++ * rtl8211f_read_lpa and its return value
++ */
++static int rtl8211f_read_new_link(struct phy_device *phydev)
++{
++	int ret;
++
++	ret = genphy_update_link(phydev);
++	if (ret)
++		return ret;
++
++	phydev->speed = SPEED_UNKNOWN;
++	phydev->duplex = DUPLEX_UNKNOWN;
++	phydev->pause = 0;
++	phydev->asym_pause = 0;
++
++	ret = rtl8211f_read_role(phydev);
++	if (ret < 0)
++		return ret;
++	ret = rtl8211f_read_lpa(phydev);
++	if (ret)
++		return ret;
++	if (phydev->autoneg_complete)
++		phy_resolve_aneg_linkmode(phydev);
++	return 0;
++}
++
++/* A poll of a link that was down. The MAC keeps the mode it gets now for as long
++ * as the link is up. A chip whose PHYSR never confirms the link is held for some
++ * polls only, not for ever.
++ */
++static int rtl8211f_poll_link_down(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++	int ret, physr;
++
++	ret = rtl8211f_read_new_link(phydev);
++	if (ret > 0)
++		return rtl8211f_hold_link(phydev);
++	if (ret || !phydev->link) {
++		priv->link_up_holds = 0;
++		return ret;
++	}
++
++	physr = rtl8211f_confirmed_physr(phydev);
++	if (physr < 0) {
++		if (priv->link_up_holds < RTL8211F_LINK_UP_HOLDS) {
++			priv->link_up_holds++;
++			return rtl8211f_hold_link(phydev);
++		}
++		physr = rtl8211f_unconfirmed_physr(phydev);
++		if (physr < 0)
++			return rtl8211f_hold_link(phydev);
++		priv->link_up_unconfirmed++;
++		dev_warn_ratelimited(&phydev->mdio.dev,
++				     "link up after %u polls, PHYSR 0x%04x not confirmed\n",
++				     RTL8211F_LINK_UP_HOLDS, physr);
++	}
++	priv->link_up_holds = 0;
++	priv->physr = physr;
++	rtlgen_decode_physr(phydev, physr);
++	return 0;
++}
++
++static int rtl8211f_read_status(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++
++	if (!phy_polling_mode(phydev) || phydev->autoneg != AUTONEG_ENABLE) {
++		priv->physr = -1;
++		return rtlgen_read_status(phydev);
++	}
++	return phydev->link ? rtl8211f_poll_link_up(phydev) :
++			      rtl8211f_poll_link_down(phydev);
++}
++
++/* ethtool --phy-statistics: what the polls above did */
++static const char * const rtl8211f_stat_names[] = {
++	"link_down_ignored",
++	"link_up_held",
++	"link_up_unconfirmed",
++	"link_mode_corrected",
++};
++
++static int rtl8211f_get_sset_count(struct phy_device *phydev)
++{
++	return ARRAY_SIZE(rtl8211f_stat_names);
++}
++
++static void rtl8211f_get_strings(struct phy_device *phydev, u8 *data)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(rtl8211f_stat_names); i++)
++		ethtool_puts(&data, rtl8211f_stat_names[i]);
++}
++
++static void rtl8211f_get_stats(struct phy_device *phydev,
++			       struct ethtool_stats *stats, u64 *data)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++
++	data[0] = priv->link_down_ignored;
++	data[1] = priv->link_up_held;
++	data[2] = priv->link_up_unconfirmed;
++	data[3] = priv->link_mode_corrected;
++}
++
+ static int rtlgen_read_vend2(struct phy_device *phydev, int regnum)
+ {
+ 	return __mdiobus_c45_read(phydev->mdio.bus, 0, MDIO_MMD_VEND2, regnum);
+@@ -3497,7 +3841,10 @@
+ 		.name		= "RTL8211F Gigabit Ethernet",
+ 		.probe		= rtl8211f_probe,
+ 		.config_init	= &rtl8211f_checked_config_init,
+-		.read_status	= rtlgen_read_status,
++		.read_status	= rtl8211f_read_status,
++		.get_sset_count	= rtl8211f_get_sset_count,
++		.get_strings	= rtl8211f_get_strings,
++		.get_stats	= rtl8211f_get_stats,
+ 		.config_intr	= &rtl8211f_checked_config_intr,
+ 		.handle_interrupt = rtl8211f_handle_interrupt,
+ 		.set_wol	= rtl8211f_set_wol,

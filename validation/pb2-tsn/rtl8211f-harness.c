@@ -17,6 +17,7 @@
 
 typedef uint16_t u16;
 typedef uint32_t u32;
+typedef uint64_t u64;
 #define BIT(n) (1UL << (n))
 #define GENMASK(h, l) (((~0UL) << (l)) & (~0UL >> (8 * sizeof(long) - 1 - (h))))
 #define FIELD_PREP(mask, value) (((value) << __builtin_ctzl(mask)) & (mask))

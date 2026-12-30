@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """A driver's own genphy_read_lpa, checked for every STAT1000 value (stat1000-table-harness.c).
 
-For test-dp83867-mdio-check.py. check() compiles the parts a driver gives, with phylib's genphy_read_lpa, and returns
-the harness's result: '' if every case is right, else the first case that is not.
+For test-dp83867-mdio-check.py and test-rtl8211f-poll.py. check() compiles the parts a driver gives, with phylib's
+genphy_read_lpa, and returns the harness's result: '' if every case is right, else the first case that is not.
 """
 import os
 import subprocess
