@@ -309,6 +309,53 @@ static void test_return_has_a_limit(void)
 	      mc.hold == HOLD_NONE && !media_clock_domain_locked(&mc) && mc.epoch == 2, "");
 }
 
+// That limit goes by the monotonic clock: gPTP time can step on the way back
+static void test_return_outlives_a_step(void)
+{
+	static const int64_t by[] = {-3600000000000, 3600000000000};
+	for (unsigned i = 0; i < sizeof by / sizeof by[0]; ++i) {
+		const int64_t gptp = T0 + 1000000000, mono = 5000000000;
+		struct media_clock mc;
+		struct media_ref r = {0};
+		media_clock_init(&mc);
+		media_ref_point(&r, true, false, T0, 0);
+		media_ref_point(&r, false, true, gptp, 48000);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp, mono);
+		media_ref_hold(&r, HOLD_ON);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp, mono);
+		media_ref_point(&r, true, false, gptp + by[i], 0);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp + by[i] + MEDIA_CLOCK_LOSS_NS - 1, mono + MEDIA_CLOCK_LOSS_NS - 1);
+		const bool before = media_clock_domain_locked(&mc);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp + by[i] + MEDIA_CLOCK_LOSS_NS, mono + MEDIA_CLOCK_LOSS_NS);
+		check("on the way back, gPTP time steps: the domain locked for 0.5 s all the same", before && !media_clock_domain_locked(&mc), "");
+	}
+}
+
+// The clock source is lost by its hold and unbound, another one that is not
+// bound either is set, and the first again: nothing is followed, and the
+// domain does not say so
+static void test_lost_outlives_another_source(void)
+{
+	struct media_clock mc;
+	struct media_ref r[2] = {0};
+	media_clock_init(&mc);
+	media_ref_point(&r[0], true, false, T0, 0);
+	media_ref_point(&r[0], false, true, T0 + 1000000000, 48000);
+	int64_t now = T0 + 1000000000;
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now);
+	media_ref_hold(&r[0], HOLD_ON);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += 100000000);
+	media_ref_hold(&r[0], HOLD_LOST);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += HOLD_LOST_NS);
+	media_ref_unlock(&r[0]);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += 1000000000);
+	follow(&mc, MEDIA_CLOCK_AAF0 + 1u, &r[1], now += 1000000000);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += 1000000000);
+	check("a lost clock source, another one set and the first again: the domain unlocked", !media_clock_domain_locked(&mc), "");
+	follow(&mc, MEDIA_CLOCK_INTERNAL, NULL, now += 1000000000);
+	check("INTERNAL after it: locked, no hold", media_clock_domain_locked(&mc) && mc.hold == HOLD_NONE, "");
+}
+
 // How long a reference has been lost goes by the monotonic clock: gPTP time steps when the grandmaster goes, and that
 // one can be the clock source too
 static void test_loss_outlives_a_step(void)
@@ -374,6 +421,8 @@ int main(void)
 	test_follow();
 	test_aaf_holdover();
 	test_return_has_a_limit();
+	test_return_outlives_a_step();
+	test_lost_outlives_another_source();
 	test_loss_outlives_a_step();
 	test_reader_keeps_its_view();
 	printf("test_clock: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

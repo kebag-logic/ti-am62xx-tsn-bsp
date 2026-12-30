@@ -278,9 +278,10 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 			restart = true;
 		}
 	}
-	// a reference whose hold got too long is lost, and stays so, also when its path ends the hold with the stream
-	const bool still_lost = next.lost && mc->hold == HOLD_LOST && mc->ref_source == source;
-	next.hold = held ? v.hold : still_lost ? HOLD_LOST : HOLD_NONE;
+	// a reference whose hold got too long is lost until a run is followed or the holdover ends: also when its path ends
+	// the hold with the stream, when a new hold begins, and while another source is set
+	const bool still_lost = next.following && next.lost && mc->hold == HOLD_LOST;
+	next.hold = still_lost ? HOLD_LOST : held ? v.hold : HOLD_NONE;
 	if (restart) {
 		next.epoch++;
 		next.restarts++;

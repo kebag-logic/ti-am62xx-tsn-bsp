@@ -114,6 +114,7 @@ struct change {
 	const char *what;
 	unsigned secs;
 	unsigned tu_ms[2];
+	unsigned tu_again_ms[2];        // and once more, 0: no
 	struct step talker, board;
 	unsigned lost_ms, lost_n;       // so many PDUs from this time on are lost, 0: one
 	int64_t jitter_ns;              // every other stamp is this much late
@@ -144,7 +145,7 @@ static void crf_pdu_of(const struct change *c, unsigned ms, uint8_t seq, int64_t
 	static const uint8_t dst[6] = {0x91, 0xe0, 0xf0, 0, 0xfe, 1}, src[6] = {2, 0, 0, 0, 0, 1};
 	struct crf_pdu p = {.sv = true, .stream_id = SID, .seq = seq, .type = CRF_TYPE_AUDIO_SAMPLE, .base_frequency = 48000,
 			    .timestamp_interval = 96, .n_timestamps = 1, .vlan_tci = 0x6002,
-			    .tu = ms >= c->tu_ms[0] && ms < c->tu_ms[1]};
+			    .tu = (ms >= c->tu_ms[0] && ms < c->tu_ms[1]) || (ms >= c->tu_again_ms[0] && ms < c->tu_again_ms[1])};
 	p.timestamps[0] = (uint64_t)(GPTP0 + ms * NS_MS + stepped(&c->talker, ms) + PTO_NS) + (uint64_t)(ms % 4u == 0u ? c->jitter_ns : 0);
 	uint8_t frame[2048];
 	const size_t n = crf_build(frame, sizeof frame, dst, src, &p);
@@ -164,6 +165,7 @@ struct seen {
 	int64_t rate_ppb;               // the largest rate shown while locked: the talker's clock runs true
 	bool locked;                    // at the end
 	unsigned domain_unlocked_ms;
+	unsigned domain_false_ms;       // locked again after that, before it follows a run
 	unsigned clock_held_ms;         // the media clock said it holds
 	uint64_t restarts;
 	bool domain;                    // at the end
@@ -176,6 +178,7 @@ static struct seen change_run(const struct change *c)
 	const unsigned from = c->bound_ms != 0u ? c->bound_ms : 2000u;
 	uint32_t unlocked0 = 0, interrupted0 = 0;
 	uint64_t restarts0 = 0;
+	bool domain_lost = false;
 	const struct milan_media_crf *rep;
 	start();
 	rep = &x.run->rep;
@@ -204,6 +207,8 @@ static struct seen change_run(const struct change *c)
 		}
 		s.unlocked_ms += ms >= from && !rep->locked ? 1u : 0u;
 		s.domain_unlocked_ms += ms >= from && !media_clock_domain_locked(&mc) ? 1u : 0u;
+		domain_lost = !mc.locked && (domain_lost || (ms >= from && !media_clock_domain_locked(&mc)));
+		s.domain_false_ms += domain_lost && media_clock_domain_locked(&mc) ? 1u : 0u;
 		s.clock_held_ms += mc.hold == HOLD_ON ? 1u : 0u;
 	}
 	s.unlocked = rep->milan.value[MILAN_SI_MEDIA_UNLOCKED] - unlocked0;
@@ -242,6 +247,9 @@ static const struct change changes[] = {
 	// bound in the 2 s after another grandmaster: a step after the lock is another change
 	{.what = "-1 s, the board first, bound 1 s after another grandmaster", .secs = 14, .gm_ms = 1000, .bound_ms = 2000, .tu_ms = {3100, 5100}, BOTH(-NS_S, 3100, 2600), .domain_ms = 400},
 	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1, .domain_ms = 10500},
+	// a new hold right after one that was lost, before the clock follows again: the domain stays unlocked until then
+	{.what = "tu for 16 s, again 5.1 s later", .secs = 35, .tu_ms = {1000, 17000}, .tu_again_ms = {22100, 23000}, .unlocked = 1, .domain_ms = 12500},
+	{.what = "tu for 16 s, again 5.06 s later for 0.1 s", .secs = 40, .tu_ms = {5000, 21000}, .tu_again_ms = {26060, 26160}, .unlocked = 1, .domain_ms = 11600},
 	{.what = "the talker stops in the hold", .secs = 25, UNCERTAIN, .stops_ms = 6000},
 	{.what = "the input unbound in the hold", .secs = 25, UNCERTAIN, .unbound_ms = 6000},
 	{.what = "unbound in the hold, bound again within 5 s: no hold", .secs = 10, UNCERTAIN, .unbound_ms = 6000, .again_ms = 7500},
@@ -249,6 +257,9 @@ static const struct change changes[] = {
 
 static bool as_ruled(const struct change *c, const struct seen *s)
 {
+	if (s->domain_false_ms != 0u) {
+		return false;
+	}
 	if (c->again_ms != 0u) {
 		return s->locked && !s->held && s->unlocked == 1u;      // the binding before had the hold
 	}

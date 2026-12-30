@@ -359,7 +359,7 @@ static const struct change changes[] = {
 	{.what = "another grandmaster, the talker away, 81 numbers left out", .secs = 15, .gm_ms = 5000, AWAY_3_S(NS_S), .oddity = NUMBERS_81_ON, .silent_ms = 11, .interrupted = 2, .unlocked = 1},
 	// the board's time was uncertain already when the input locked: a step after that is another change
 	{.what = "-1 s, the board first, 1.5 s after another grandmaster", .secs = 12, .gm_ms = 20, .from_ms = 500, .tu_ms = {2000, 4000}, BOTH(-NS_S, 2000, 1500), ONE_BREAK},
-	// not cured: from about -1.02 to -1.14 ms, two inputs at once, a short pause more and two counts too many (media.md)
+	// not cured: near -1.1 ms, two inputs at once, a short pause more and two counts too many (media.md)
 	{.what = "both -1.1 ms at once, the second of two inputs", .secs = 14, UNCERTAIN, BOTH(-1100000, 5000, 5000), .second = true, .silent_ms = 2, .interrupted = 3},
 	// 2. the talker away from the board's time for 2 s, and back
 	{.what = "stamps 1 s ahead", .secs = 12, UNCERTAIN, AWAY(NS_S)},
