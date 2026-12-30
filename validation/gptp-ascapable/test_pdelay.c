@@ -24,6 +24,8 @@ int64_t ptp_gptp_log_to_ns(int8_t interval) { (void)interval; return 1000000000;
 /* every reading is two intervals after the one before: no request is held */
 int64_t ptp_monotonic_ns(void) { static int64_t t; return t += 2000000000; }
 bool ptp_pdelay_timer_set(int64_t at) { (void)at; return true; }
+/* the clock is never stepped here */
+uint32_t ptp_clock_steps(void) { return 0; }
 void ptp_gptp_fill_header(PtpHeader *h, PtpMessageType type, uint16_t length,
                           uint8_t domain, uint16_t seq, int8_t interval) {
     memset(h, 0, sizeof(*h));

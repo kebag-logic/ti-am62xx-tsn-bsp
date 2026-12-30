@@ -23,19 +23,21 @@ is tracked is slewed as before, up to the coarse threshold.
 but one decimal number is refused and leaves it. A threshold set while a
 grandmaster is tracked is for the next change of it.
 
-A step that the kernel refuses is not announced as one: the Linux driver now
-says whether the clock was stepped. The time error is slewed and the next Sync
-tries again, and flexptpd takes the step back from the count in its status
-block.
+A step that the kernel refuses is not announced as one: the time error is
+slewed and the next Sync tries again, and flexptpd takes the step back from
+the count in its status block.
 
 tests/linux/test_servo_windup covers steps of 0.101 to 150 ms both ways,
 late Syncs of the previous grandmaster, 0.099 ms, the same grandmaster,
 gmstep 0 and then set, and a refused step. tests/linux/test_gmstep_cli covers
-the command and test_step_hook the driver.
+the command, test_step_hook the driver and test_step_log the line that says the
+step.
 
+diff --git a/README.md b/README.md
+index 9bd1515..6bb2924 100644
 --- a/README.md
 +++ b/README.md
-@@ -251,6 +251,7 @@ ptp tlv [preset [name]|unload]                     Print or set TLV-chain, or li
+@@ -282,6 +282,7 @@ ptp tlv [preset [name]|unload]                     Print or set TLV-chain, or li
  ptp pflags [<flags>]                               Print or set profile flags
  ptp period <delreq|sync|ann> [<lp>|matched]        Print or set log. periods
  ptp coarse [threshold]                             Print or set coarse correction threshold
@@ -43,20 +45,25 @@ the command and test_step_hook the driver.
  ptp priority [<p1> <p2>]                           Print or set clock priority fields
  ```
  The library can load a previously stored or save the current configuration from and to a non-volatile storage with the help of some glue code.
---- a/linux/flexptp_options.h
-+++ b/linux/flexptp_options.h
-@@ -56,7 +56,7 @@ extern char ptp_if_name[];
-     }
- 
- #define PTP_SET_CLOCK(s, ns) linux_set_time((s), (ns))
--#define PTP_STEP_CLOCK_NS(delta) linux_step_time(delta)
-+#define PTP_STEP_CLOCK_NS(delta) linux_step_time(delta) // true if the clock was stepped
- #define PTP_SET_TUNING(tuning_ppb) linux_adjust_clock(tuning_ppb)
- #define PTP_HW_MAX_TUNING_PPB() linux_max_tuning_ppb()
- #define PTP_HW_GET_TIME(pt) linux_get_time(pt)
+diff --git a/linux/README.md b/linux/README.md
+index a950afa..2202624 100644
+--- a/linux/README.md
++++ b/linux/README.md
+@@ -101,7 +101,8 @@ Clock step 3: -1.500000000 s, a time error of 1 s or more (Sync 9: T1 1001.12500
+ * The size is what was asked for, with a + when our clock went forward. The clock may lose some more while it is set.
+   Without gPTP it is set to T1, so it also loses the time since that Sync came in.
+   A step the clock refuses is none: only the driver's own error line tells of it.
+-* The reason is `a time error of 1 s or more` (at once, from one Sync) or `the coarse correction` (over 20 ms).
++* The reason is `a time error of 1 s or more` (at once, from one Sync), `the coarse correction` (over 20 ms) or
++  `a new grandmaster` (over `ptp gmstep`, 100 us unless set).
+ * T1 is when the grandmaster sent that Sync, T2 when we received it, by our clock before the step. T2 - T1 also holds
+   the link delay and the correction fields, so it is not exactly the size. A Sync received before a step and handled
+   after it has its T2 on the time scale before that step.
+diff --git a/linux/flexptpd.c b/linux/flexptpd.c
+index 044cacd..6e4ff59 100644
 --- a/linux/flexptpd.c
 +++ b/linux/flexptpd.c
-@@ -178,11 +178,15 @@ static bool shm_create(void) {
+@@ -185,11 +185,15 @@ static bool shm_create(void) {
  
  /**
   * Count a step of the clock in the block's header, as it begins and once it
@@ -76,6 +83,8 @@ the command and test_step_hook the driver.
  }
  
  /**
+diff --git a/linux/flexptpd_shm.h b/linux/flexptpd_shm.h
+index 4daf0b7..28af08f 100644
 --- a/linux/flexptpd_shm.h
 +++ b/linux/flexptpd_shm.h
 @@ -16,7 +16,8 @@
@@ -88,6 +97,8 @@ the command and test_step_hook the driver.
   * clock, by a model of it it measures now and then, learns of a step there,
   * at once, with one load, and not at its next measurement.
   ******************************************************************************
+diff --git a/src/flexptp/cli_cmds.c b/src/flexptp/cli_cmds.c
+index 7d411a8..24fd75d 100644
 --- a/src/flexptp/cli_cmds.c
 +++ b/src/flexptp/cli_cmds.c
 @@ -1,5 +1,6 @@
@@ -97,7 +108,7 @@ the command and test_step_hook the driver.
  #include <stdlib.h>
  #include <string.h>
  #include <inttypes.h>
-@@ -348,6 +349,24 @@ static CMD_FUNCTION(CB_coarseThreshold) {
+@@ -349,6 +350,24 @@ static CMD_FUNCTION(CB_coarseThreshold) {
      return 0;
  }
  
@@ -122,7 +133,7 @@ the command and test_step_hook the driver.
  static CMD_FUNCTION(CB_priority) {
      if (argc >= 2) {
          ptp_set_priority1(atoi(ppArgs[0]));
-@@ -523,6 +542,7 @@ enum PTP_CMD_IDS {
+@@ -552,6 +571,7 @@ enum PTP_CMD_IDS {
      CMD_PROFILE_FLAGS,
      CMD_LOGPERIOD,
      CMD_COARSE_THRESHOLD,
@@ -130,7 +141,7 @@ the command and test_step_hook the driver.
      CMD_PRIORITY,
      CMD_GPTP,
      CMD_RSYNC,
-@@ -558,6 +578,7 @@ void ptp_register_cli_commands() {
+@@ -587,6 +607,7 @@ void ptp_register_cli_commands() {
      sCmds[CMD_PROFILE_FLAGS] = CLI_REG_CMD("ptp pflags [<flags>]\t\t\tPrint or set profile flags", 2, 0, CB_profile_flags);
      sCmds[CMD_LOGPERIOD] = CLI_REG_CMD("ptp period <delreq|sync|ann> [<lp>|matched]\t\t\tPrint or set log. periods", 2, 0, CB_logPeriod);
      sCmds[CMD_COARSE_THRESHOLD] = CLI_REG_CMD("ptp coarse [threshold]\t\t\tPrint or set coarse correction threshold", 2, 0, CB_coarseThreshold);
@@ -138,6 +149,8 @@ the command and test_step_hook the driver.
      sCmds[CMD_PRIORITY] = CLI_REG_CMD("ptp priority [<p1> <p2>]\t\t\tPrint or set clock priority fields", 2, 0, CB_priority);
      sCmds[CMD_GPTP] = CLI_REG_CMD("ptp gptp [status|nbthresh <ns>|nbfloor <ns>|lostresp <n>|gmcapable {on|off}|minorversion {0|1}|pathretain {on|off}|cease <s>|pdelay2011 {on|off}]\tPrint the 802.1AS status, or set its parameters", 2, 0, CB_gptp);
      sCmds[CMD_RSYNC] = CLI_REG_CMD("ptp rsync [on|off|domain <n>|rate <pct>|interval <ms>]\t\t\tReverse sync: the recovered clock sent back to a tester", 2, 0, CB_rsync);
+diff --git a/src/flexptp/cli_cmds.h b/src/flexptp/cli_cmds.h
+index a718f6e..8351a10 100644
 --- a/src/flexptp/cli_cmds.h
 +++ b/src/flexptp/cli_cmds.h
 @@ -24,6 +24,7 @@
@@ -148,71 +161,70 @@ the command and test_step_hook the driver.
    ptp priority [<p1> <p2>]                           Print or set clock priority fields
    @endverbatim
    ******************************************************************************
+diff --git a/src/flexptp/port/example_netstack_drivers/nsd_linux.c b/src/flexptp/port/example_netstack_drivers/nsd_linux.c
+index edb2175..b11d106 100644
 --- a/src/flexptp/port/example_netstack_drivers/nsd_linux.c
 +++ b/src/flexptp/port/example_netstack_drivers/nsd_linux.c
-@@ -1331,17 +1331,18 @@ void linux_nsd_set_step_hook(LinuxStepHook hook) {
+@@ -1351,8 +1351,8 @@ void linux_nsd_set_step_hook(LinuxStepHook hook) {
      atomic_store(&step_hook, hook);
  }
  
 -static void step_notify(bool done) {
+-    if (!done) {
 +static void step_notify(LinuxStepState state) {
++    if (state == LINUX_STEP_BEGINS) {
+         pthread_mutex_lock(&step_lock);
+     } else {
+         // the time first: whoever reads the count after the step finds it
+@@ -1363,10 +1363,10 @@ static void step_notify(bool done) {
      LinuxStepHook hook = atomic_load(&step_hook);
  
      if (hook != NULL) {
 -        hook(done);
 +        hook(state);
      }
- }
  
+-    if (done) {
++    if (state != LINUX_STEP_BEGINS) {
+         pthread_mutex_unlock(&step_lock);
+     }
+ }
+@@ -1374,7 +1374,7 @@ static void step_notify(bool done) {
  /* Apply the phase difference measured at Sync ingress to the running PHC. */
--void linux_step_time(int64_t delta_ns) {
+ bool linux_step_time(int64_t delta_ns) {
+     bool done = true;
 -    step_notify(false);
-+bool linux_step_time(int64_t delta_ns) {
-+    bool done = true;
 +    step_notify(LINUX_STEP_BEGINS);
      if (sw_mode) {
          pthread_mutex_lock(&vclock_lock);
          int64_t rt = clock_ns(CLOCK_REALTIME);
-@@ -1368,18 +1369,23 @@ void linux_step_time(int64_t delta_ns) {
-                     ++ts.tv_sec;
-                     ts.tv_nsec -= NS_PER_SEC;
-                 }
--                if (clock_settime(phc_clkid, &ts) < 0)
-+                if (clock_settime(phc_clkid, &ts) < 0) {
-                     MSG("Failed to step the PHC!\n");
-+                    done = false;
-+                }
-             } else {
-                 MSG("Failed to read the PHC for a phase step!\n");
-+                done = false;
+@@ -1411,13 +1411,13 @@ bool linux_step_time(int64_t delta_ns) {
              }
          }
      }
 -    step_notify(true);
 +    step_notify(done ? LINUX_STEP_DONE : LINUX_STEP_FAILED);
-+    return done;
+     return done;
  }
  
- void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
+ bool linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
+     bool done = true;
 -    step_notify(false);
-+    bool done = true;
 +    step_notify(LINUX_STEP_BEGINS);
  
      if (sw_mode) {
          pthread_mutex_lock(&vclock_lock);
-@@ -1390,10 +1396,11 @@ void linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
-         struct timespec ts = {.tv_sec = seconds, .tv_nsec = nanoseconds};
-         if (clock_settime(phc_clkid, &ts) < 0) {
-             MSG("Failed to set the PHC time!\n");
-+            done = false;
+@@ -1432,7 +1432,7 @@ bool linux_set_time(uint32_t seconds, uint32_t nanoseconds) {
          }
      }
  
 -    step_notify(true);
 +    step_notify(done ? LINUX_STEP_DONE : LINUX_STEP_FAILED);
+     return done;
  }
  
- void linux_get_time(TimestampU *pTime) {
+diff --git a/src/flexptp/port/example_netstack_drivers/nsd_linux.h b/src/flexptp/port/example_netstack_drivers/nsd_linux.h
+index 4651900..64e0f02 100644
 --- a/src/flexptp/port/example_netstack_drivers/nsd_linux.h
 +++ b/src/flexptp/port/example_netstack_drivers/nsd_linux.h
 @@ -82,10 +82,19 @@ bool linux_nsd_preinit(const char * ifn);
@@ -238,22 +250,8 @@ the command and test_step_hook the driver.
  
  /**
   * Set the hook called around each step of the clock (NULL for none). It may
-@@ -102,7 +111,14 @@ void linux_nsd_set_step_hook(LinuxStepHook hook);
-  * @param nanoseconds nanoseconds part
-  */
- void linux_set_time(uint32_t seconds, uint32_t nanoseconds);
--void linux_step_time(int64_t delta_ns);
-+
-+/**
-+ * Step the PHC by a difference, between two calls of the step hook.
-+ *
-+ * @param delta_ns the difference in nanoseconds
-+ * @return true if the clock was stepped, false if the kernel refused
-+ */
-+bool linux_step_time(int64_t delta_ns);
- 
- /**
-  * Adjust the PHC.
+diff --git a/src/flexptp/ptp_defs.h b/src/flexptp/ptp_defs.h
+index f3289a7..d039766 100644
 --- a/src/flexptp/ptp_defs.h
 +++ b/src/flexptp/ptp_defs.h
 @@ -152,6 +152,10 @@ extern const uint8_t PTP_ETHERNET_PEER_DELAY[6]; ///< PTP's L2 Peer_Delay Ethern
@@ -267,9 +265,11 @@ the command and test_step_hook the driver.
  #ifndef PTP_BMCA_LISTENING_TIMEOUT_MS
  #define PTP_BMCA_LISTENING_TIMEOUT_MS (3000) ///< BMCA LISTENING state timeout
  #endif
+diff --git a/src/flexptp/ptp_types.h b/src/flexptp/ptp_types.h
+index aab2e67..375074a 100644
 --- a/src/flexptp/ptp_types.h
 +++ b/src/flexptp/ptp_types.h
-@@ -785,6 +785,7 @@ typedef struct {
+@@ -892,6 +892,7 @@ typedef struct {
          TimestampI prevSyncSl;            ///< T2 from the previous cycle
          TimestampI prevTimeError;         ///< Time error in the previous cycle
          uint64_t coarseLimit;             ///< time error limit above coarse correction is engaged
@@ -277,6 +277,8 @@ the command and test_step_hook the driver.
  
          uint32_t delReqTickPeriod; ///< ticks between Delay_Req transmissions
          uint32_t delReqTmr;        ///< Timer counting ticks for Delay_Req transmissions
+diff --git a/src/flexptp/settings_interface.c b/src/flexptp/settings_interface.c
+index 15e1501..64df53f 100644
 --- a/src/flexptp/settings_interface.c
 +++ b/src/flexptp/settings_interface.c
 @@ -218,6 +218,14 @@ uint64_t ptp_get_coarse_threshold() {
@@ -294,6 +296,8 @@ the command and test_step_hook the driver.
  void ptp_set_priority1(uint8_t p1) {
      S.capabilities.priority1 = p1;
      ptp_reset();
+diff --git a/src/flexptp/settings_interface.h b/src/flexptp/settings_interface.h
+index 8d0c3cd..0d2bfcc 100644
 --- a/src/flexptp/settings_interface.h
 +++ b/src/flexptp/settings_interface.h
 @@ -281,6 +281,20 @@ void ptp_set_coarse_threshold(uint64_t ns);
@@ -317,9 +321,11 @@ the command and test_step_hook the driver.
  /**
   * Set master dataset Priority1 field.
   */
+diff --git a/src/flexptp/slave.c b/src/flexptp/slave.c
+index f424641..cce1410 100644
 --- a/src/flexptp/slave.c
 +++ b/src/flexptp/slave.c
-@@ -91,8 +91,20 @@ static void ptp_slave_restart_cycles() {
+@@ -143,8 +143,20 @@ static bool ptp_slave_set_clock(int64_t sec, int32_t nanosec) {
   */
  static bool sMasterChanged;
  
@@ -340,7 +346,7 @@ the command and test_step_hook the driver.
  }
  
  // The time error moving more than this between the last Sync from the previous grandmaster and the first from the
-@@ -103,6 +115,53 @@ void ptp_slave_master_changed() {
+@@ -155,6 +167,54 @@ void ptp_slave_master_changed() {
  // timestamp noise (82 ns of time error for a handover with no step, against 4 ns).
  #define PTP_GM_CHANGE_RESTART_NS (1000)
  
@@ -376,7 +382,9 @@ the command and test_step_hook the driver.
 +    PTP_HW_GET_TIME(&now);
 +    TimestampI target;
 +    nsToTsI(&target, (int64_t)nsU(&now) - d_ns);
-+    PTP_SET_CLOCK((uint32_t)target.sec, target.nanosec);
++    if (!ptp_slave_set_clock(target.sec, target.nanosec)) {
++        return false;
++    }
 +#endif
 +
 +    // the servo and the cycles start afresh on the new timescale
@@ -386,15 +394,14 @@ the command and test_step_hook the driver.
 +    PTP_SERVO_RESET();
 +    ptp_gptp_sync_history_clear();
 +
-+    CLILOG(S.logging.logid && S.logging.info, "[LOG-INFO] ");
-+    CLILOG(S.logging.info, "New grandmaster: clock stepped by %" __PRI64_PREFIX "d ns\n", -d_ns);
++    ptp_say_step(-d_ns, "a new grandmaster");
 +    return true;
 +}
 +
  /**
   * Perform clock correction based on gathered timestamps.
   */
-@@ -172,6 +231,14 @@ static void ptp_perform_correction() {
+@@ -224,6 +284,14 @@ static void ptp_perform_correction() {
  
      // normalize time difference (eliminate malformed time value issues)
      normTime(&d);
@@ -409,7 +416,7 @@ the command and test_step_hook the driver.
  
      // ------------------------------
  
-@@ -199,7 +266,6 @@ static void ptp_perform_correction() {
+@@ -251,7 +319,6 @@ static void ptp_perform_correction() {
      // ------------------------------
  
      // if time difference is greater than the predefined threshold then jump the clock
@@ -417,22 +424,29 @@ the command and test_step_hook the driver.
      PtpFastCompState fcs = S.slave.fastCompState;
      if ((llabs(d_ns) > S.slave.coarseLimit) || (fcs != PTP_FC_IDLE)) {
          if (fcs == PTP_FC_IDLE) {
-@@ -388,12 +454,13 @@ static void ptp_commence_e2e_correction() {
-     TimestampI d;
+@@ -443,23 +510,29 @@ static void ptp_commence_e2e_correction() {
      subTime(&d, &S.slave.scd.t[T2], &S.slave.scd.t[T1]);
      if (d.sec != 0) {
-+        bool stepped = true;
+         const char *reason = "a time error of 1 s or more";
++        bool stepped;
  #ifdef PTP_STEP_CLOCK_NS
          if (S.gptp.enabled) {
              // Sync and Follow_Up describe phase at the ingress timestamp.
              int64_t phase = -nsI(&d) + S.slave.scd.cf[T1] + S.slave.scd.cf[T2]
                  + nsI(&S.network.meanPathDelay) + nsI(&S.hwoptions.offset);
--            PTP_STEP_CLOCK_NS(phase);
+-            if (PTP_STEP_CLOCK_NS(phase)) {
 +            stepped = PTP_STEP_CLOCK_NS(phase);
++            if (stepped) {
+                 ptp_say_step(phase, reason);
+             }
          } else
  #endif
          {
-@@ -401,6 +468,9 @@ static void ptp_commence_e2e_correction() {
+-            if (ptp_slave_set_clock(S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec)) {
++            stepped = ptp_slave_set_clock(S.slave.scd.t[T1].sec, S.slave.scd.t[T1].nanosec);
++            if (stepped) {
+                 ptp_say_step(-nsI(&d), reason);
+             }
          }
  
          // this Sync was timestamped on the old timescale: the cycles restart on the new one
@@ -442,7 +456,7 @@ the command and test_step_hook the driver.
          ptp_slave_restart_cycles();
          PTP_SERVO_RESET();
          return;
-@@ -615,6 +685,9 @@ void ptp_slave_init() {
+@@ -674,6 +747,9 @@ void ptp_slave_init() {
      // initialize coarse threshold
      ptp_set_coarse_threshold(PTP_DEFAULT_COARSE_TRIGGER_NS);
  
@@ -452,7 +466,7 @@ the command and test_step_hook the driver.
      // reset the slave module
      ptp_slave_reset();
  }
-@@ -648,6 +721,7 @@ void ptp_slave_reset() {
+@@ -707,6 +783,7 @@ void ptp_slave_reset() {
      PTP_SERVO_RESET();
      ptp_gptp_sync_history_clear();
      sMasterChanged = false;
@@ -460,6 +474,8 @@ the command and test_step_hook the driver.
  
      // reset fast correction state
      S.slave.fastCompState = PTP_FC_IDLE;
+diff --git a/src/flexptp/slave.h b/src/flexptp/slave.h
+index e031cda..1db4157 100644
 --- a/src/flexptp/slave.h
 +++ b/src/flexptp/slave.h
 @@ -53,8 +53,10 @@ void ptp_slave_disable();
@@ -475,6 +491,8 @@ the command and test_step_hook the driver.
   */
  void ptp_slave_master_changed();
  
+diff --git a/tests/linux/Makefile b/tests/linux/Makefile
+index 174b98b..4179a32 100644
 --- a/tests/linux/Makefile
 +++ b/tests/linux/Makefile
 @@ -30,7 +30,7 @@ all: check
@@ -511,22 +529,14 @@ the command and test_step_hook the driver.
 +$(O)/test_step_hook: test_step_hook.c $(wildcard $(NSD)/nsd_linux*.[ch])
 +	@mkdir -p $(O)
 +	$(CC) $(PDELAY_FLAGS) -I$(NSD) -ffunction-sections -fdata-sections \
-+		-o $@ test_step_hook.c -Wl,--gc-sections -lm -lpthread
++		-o $@ test_step_hook.c $(TOP)/src/flexptp/clock_steps.c -Wl,--gc-sections -lm -lpthread
 +
  $(O)/test_servo_boot: test_servo_boot.c $(TOP)/src/flexptp/servo/kalman_filter.c $(TOP)/linux/cli/cli.c $(TOP)/linux/flexptpd_print.c
  	@mkdir -p $(O)
  	$(CC) $(PDELAY_FLAGS) -o $@ $^ -lm
---- a/tests/linux/test_gmchange.c
-+++ b/tests/linux/test_gmchange.c
-@@ -36,7 +36,7 @@ void linux_get_time(TimestampU *t) {
- }
- 
- void linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; }
--void linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; }
-+bool linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; return true; }
- void linux_adjust_clock(double ppb) { applied = ppb; }
- double linux_max_tuning_ppb(void) { return 0; } // no limit: the tuning is never cut short here
- void kalman_filter_applied(float ppb) { (void)ppb; }
+diff --git a/tests/linux/test_gmstep_cli.c b/tests/linux/test_gmstep_cli.c
+new file mode 100644
+index 0000000..df668f8
 --- /dev/null
 +++ b/tests/linux/test_gmstep_cli.c
 @@ -0,0 +1,44 @@
@@ -574,6 +584,8 @@ the command and test_step_hook the driver.
 +    printf("test_gmstep_cli: %s\n", failures ? "FAIL" : "PASS");
 +    return failures != 0;
 +}
+diff --git a/tests/linux/test_servo_windup.c b/tests/linux/test_servo_windup.c
+index f5c0ae9..1d55671 100644
 --- a/tests/linux/test_servo_windup.c
 +++ b/tests/linux/test_servo_windup.c
 @@ -10,8 +10,11 @@
@@ -603,15 +615,16 @@ the command and test_step_hook the driver.
  static double maxCommanded;
  static uint32_t noiseState;
  static unsigned failures;
-@@ -59,8 +68,21 @@ void linux_get_time(TimestampU *t) {
+@@ -59,8 +68,22 @@ void linux_get_time(TimestampU *t) {
      t->nanosec = n % 1000000000;
  }
  
--void linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; }
--void linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; }
-+void linux_set_time(uint32_t s, uint32_t ns) {
+-bool linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; return true; }
+-bool linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; return true; }
++bool linux_set_time(uint32_t s, uint32_t ns) {
 +    local = s + ns * 1e-9;
 +    clockSteps++;
++    return true;
 +}
 +
 +bool linux_step_time(int64_t delta_ns) {
@@ -627,7 +640,7 @@ the command and test_step_hook the driver.
  double linux_max_tuning_ppb(void) { return knownLimit; }
  
  // the driver's clamp (nsd_linux.c): the kernel refuses more
-@@ -91,7 +113,10 @@ typedef struct {
+@@ -91,7 +114,10 @@ typedef struct {
      double maxTuning;   // the largest commanded |tuning|, ppb
      double overshoot;   // the largest |time error| of the sign opposite to the start, ns
      unsigned crossings; // sign changes of the time error beyond +-1 us
@@ -639,7 +652,7 @@ the command and test_step_hook the driver.
      double finalNs;     // |time error| at the end, ns
      double maxTeNs;     // the largest |time error| after the change, ns
      double maxStepPpb;  // the largest change of tuning from one Sync to the next after the change, ppb
-@@ -103,6 +128,7 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
+@@ -103,6 +129,7 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
      S.gptp.enabled = true;
      S.gptp.pdelay.delayValid = true;
      S.slave.coarseLimit = PTP_DEFAULT_COARSE_TRIGGER_NS;
@@ -647,7 +660,7 @@ the command and test_step_hook the driver.
      S.slave.messaging.syncPeriodMs = SYNC_S * 1000;
      S.slave.messaging.logSyncPeriod = -3;
      ptp_clear_stats();
-@@ -129,13 +155,18 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
+@@ -129,13 +156,18 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
      for (int k = gmChange ? -480 : 0; k * SYNC_S <= RUN_S; ++k) {
          double t = k * SYNC_S;
          // after a grandmaster change, the new grandmaster's time is offsetMs behind ours
@@ -669,7 +682,7 @@ the command and test_step_hook the driver.
          nsToTsI(&S.slave.scd.t[T1], llround(gmS * 1e9));
          nsToTsI(&S.slave.scd.t[T2], llround(local * 1e9) + noise_ns());
          advance(t + PROCESSING_S);
-@@ -144,7 +175,11 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
+@@ -144,7 +176,11 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
              lastTuning = S.hwclock.tuning_ppb;
              continue; // locking to the previous grandmaster
          }
@@ -682,7 +695,7 @@ the command and test_step_hook the driver.
  
          double te = (local - (gmS + PROCESSING_S)) * 1e9; // the true time error after this Sync's correction
          o.maxTeNs = fmax(o.maxTeNs, fabs(te));
-@@ -157,6 +192,7 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
+@@ -157,6 +193,7 @@ static Outcome run(double offsetMs, bool trace, float *tunings) {
              o.overshoot = fmax(o.overshoot, fabs(te));
          }
          if (fabs(te) > 1000) {
@@ -690,7 +703,7 @@ the command and test_step_hook the driver.
              int s = te < 0 ? -1 : 1;
              o.crossings += s != lastSign;
              lastSign = s;
-@@ -240,11 +276,13 @@ static void wound(double offsetMs) {
+@@ -240,11 +277,13 @@ static void wound(double offsetMs) {
      check(o.crossings <= 1, "%+.4f ms, held past the limit: no oscillation", offsetMs);
  }
  
@@ -706,7 +719,7 @@ the command and test_step_hook the driver.
      gmChange = false;
      bool slewed = fabs(offsetMs) * 1e6 <= PTP_DEFAULT_COARSE_TRIGGER_NS;
      double bound = slewed ? slew_s(offsetMs) + LOCK_AFTER_SLEW_S : 12.0;
-@@ -273,6 +311,49 @@ static void handover(double offsetNs) {
+@@ -273,6 +312,49 @@ static void handover(double offsetNs) {
      check(o.overshoot <= 1000 && o.crossings <= 1, "%+.0f ns, handover while SLAVE: no overshoot past 1 us", offsetNs);
  }
  
@@ -756,7 +769,7 @@ the command and test_step_hook the driver.
  int main(int argc, char **argv) {
      kalman_filter_init();
      if (argc == 3 && !strcmp(argv[1], "-t")) {
-@@ -288,6 +369,25 @@ int main(int argc, char **argv) {
+@@ -288,6 +370,25 @@ int main(int argc, char **argv) {
          gm_scenario(-steps[i]);
          gm_scenario(steps[i]);
      }
@@ -782,6 +795,9 @@ the command and test_step_hook the driver.
      const double clean[] = {0, 100, 500, 1000, 2000, 5000, 10000};
      for (unsigned i = 0; i < sizeof(clean) / sizeof(clean[0]); ++i) {
          handover(-clean[i]);
+diff --git a/tests/linux/test_step_hook.c b/tests/linux/test_step_hook.c
+new file mode 100644
+index 0000000..fbbbbb8
 --- /dev/null
 +++ b/tests/linux/test_step_hook.c
 @@ -0,0 +1,69 @@
@@ -854,3 +870,47 @@ the command and test_step_hook the driver.
 +    printf("test_step_hook: %s\n", failures ? "FAIL" : "PASS");
 +    return failures != 0;
 +}
+diff --git a/tests/linux/test_step_log.c b/tests/linux/test_step_log.c
+index f63a6bb..008db99 100644
+--- a/tests/linux/test_step_log.c
++++ b/tests/linux/test_step_log.c
+@@ -81,6 +81,8 @@ bool linux_set_time(uint32_t s, uint32_t ns) { return step_to(s * SEC + ns); }
+ bool linux_step_time(int64_t delta_ns) { return step_to(clockNs + delta_ns); }
+ 
+ void linux_adjust_clock(double ppb) { (void)ppb; }
++double linux_max_tuning_ppb(void) { return 0; }
++void kalman_filter_applied(float ppb) { (void)ppb; }
+ void kalman_filter_reset(void) {}
+ float kalman_filter_run(int32_t d, PtpServoAuxInput *a) { (void)d; (void)a; return 0; }
+ void ptp_collect_stats(int64_t d) { (void)d; }
+@@ -151,6 +153,22 @@ static void one_wrong_sync(void) {
+     check(clockSteps == 2 && lines == 2, "then no more");
+ }
+ 
++// A new grandmaster's time, 1 ms from ours: one step onto it. One the kernel refuses is not said as made.
++static void new_grandmaster(void) {
++    start();
++    S.slave.gmStepLimit = PTP_DEFAULT_GM_STEP_NS;
++    good_syncs(8);
++    ptp_slave_master_changed();
++    clockNs += MS;
++    refuse = true;
++    good_syncs(1);
++    check(clockSteps == 0 && lines == 0, "a new grandmaster, the step refused: no step, no line");
++    refuse = false;
++    good_syncs(8);
++    check(clockSteps == 1 && lines == 1, "a new grandmaster 1 ms away: one step, one line");
++    check(said(": -0.001000000 s, ") && said("a new grandmaster"), "its size, sign and reason");
++}
++
+ // Without gPTP the clock is set to the Sync's sending time instead: said the same way
+ static void without_gptp(void) {
+     start();
+@@ -275,6 +293,7 @@ static void ticks_go_round(void) {
+ int main(void) {
+     plainFormats = true;
+     one_wrong_sync();
++    new_grandmaster();
+     without_gptp();
+     coarse(50 * MS, ": -0.050000000 s, ");
+     coarse(-300 * MS, ": +0.300000000 s, ");
