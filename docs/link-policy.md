@@ -288,9 +288,16 @@ A word read one bit late can have bit 15 set, and nothing in the reserved bits:
 
 The PHYs choose master and slave only once both have offered 1000 Mb/s. So a fault without the partner's offer is a bad read.
 
-**What stays:** this board is master and its partner also offers 1000 Mb/s half duplex. Then `0x7c00` reads as `0xf801`, and nothing in the word shows that it is wrong.
+**What stays:** two late words are known that show the partner's offer too. Nothing in them shows that they are wrong:
 
-It stops the PHY, as in 4.1.0. Close and open eth0.
+| Read | Late, it looks like | When |
+|---|---|---|
+| `0x7c00` | `0xf801` | this board is master, and the partner also offers 1000 Mb/s half duplex |
+| register 5 instead of 10, `0xc401` | `0x8803` | the partner offers 1000 Mb/s only, with symmetric PAUSE |
+
+They stop the PHY, as in 4.1.0. Close and open eth0.
+
+The low digits vary: they count idle errors. `0x7801` reads as `0xf003`, and is known as a bad read too.
 
 A held poll reports no speed, duplex or role. The next one, a second later, reads everything again. The link comes back once these reads are good.
 
@@ -306,12 +313,15 @@ If it wrote back a missed read, the PHY would get `0xfeff`: a test mode in bits 
 
 In 4.1.0 this stayed until eth0 was closed and opened.
 
-Now the driver reads until two reads running agree, four times at most, and never takes a word with a test mode (ethcap patch 0064).
+Now the driver reads until two reads running give the same word, four times at most (ethcap patch 0064). It never takes a word with a test mode.
 
 - If no two reads agree, it does not write the register. `dmesg` says `CTRL1000 not read at probe`, and training starts when eth0 opens.
 - When eth0 first opens, the whole word must be what the driver wrote. If not, the PHY is reset and set up in full.
+- Until now only the offer was compared.
 
-**What stays:** the kernel's own code changes the same two bits each time eth0 opens, without this check. That needs a change in the kernel itself.
+**What stays:** two reads running that are wrong in the same way are believed. Two late ones give `0x0601`: the right offer, and a wish to be master.
+
+And the kernel's own code changes the same two bits each time eth0 opens, without this check. That needs a change in the kernel itself.
 
 `validation/pb2-tsn/test-boot-training.py` gives the driver each kind of bad read, on a model. No board has shown this fault.
 

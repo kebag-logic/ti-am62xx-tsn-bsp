@@ -1502,11 +1502,15 @@ static void scenarios(void)
 		// LPA one bit late, where the extra clock edge fell in the register address
 		{SPEED_1000, 1, {0, 0xf001}, "link back, STAT1000 #2 0xf001 (0x7800 a bit late)"},
 		{SPEED_1000, 1, {0, 0xffff, 0xf001}, "link back, STAT1000 #2 0xffff, #3 0xf001"},
+		{SPEED_1000, 1, {0, 0xf0ff}, "link back, STAT1000 #2 0xf0ff (0x787f, 127 idle errors, a bit late)"},
+		{SPEED_1000, 1, {0, 0xf101}, "link back, STAT1000 #2 0xf101 (0x7880, 128 idle errors, a bit late)"},
 		{SPEED_1000, 1, {0, 0x803f}, "link back, STAT1000 #2 0x803f (register 13 a bit late)"},
 		{SPEED_1000, 1, {0, 0x8003}, "link back, STAT1000 #2 0x8003 (LPA a bit late)"},
 		{SPEED_1000, 3, {0, 0x8000, 0x8000}, "link back, a fault without the partner's offer at 3 polls"},
-		// the limit: a partner that offers 1000 half too, 0x7c00 a bit late, looks like a real fault
+		// the limits, which look like a real fault: 0x7c00 a bit late, this PHY master and a partner that offers 1000
+		// half too; and LPA 0xc401 a bit late, a partner that offers 1000 only, with symmetric PAUSE
 		{SPEED_1000, 1, {0, 0xf801}, "link back, STAT1000 #2 0xf801 (0x7c00 a bit late)"},
+		{SPEED_1000, 1, {0, 0x8803}, "link back, STAT1000 #2 0x8803 (LPA with PAUSE a bit late)"},
 	};
 	for (unsigned k = 0; k < ARRAY_SIZE(fault); ++k) {
 		FAULT(fault[k].name);
