@@ -194,6 +194,7 @@ The timestamps advance by six and 96 input samples. The level servo brings the U
 Playout uses the same frames, preventing jumps for streams on that clock.
 * **The input's clock lost:** the timeline holds over at the last period,
   unlocked.
+* **Its input holds** through a change of the grandmaster: the period stays, locked, and `clock_rate_held` is 1. After it, one restart at most.
 * **Restarts:** another CLOCK_SOURCE, or a new run of the input, is a media clock restart.
 
 Each stream toggles mr from that slot onward, incrementing MEDIA_RESET. A toggled mr stays for at least eight PDUs (IEEE 1722-2016 4.4.4.3): a restart that comes sooner toggles it at the output's ninth PDU.
@@ -411,9 +412,11 @@ The difference from *T* + `-R` + `-Q` is the presentation error:
   for a run of jumps).
 * A toggle of the PDUs' mr bit (a media clock restart, IEEE 1722-2016 4.4.4.3) places the stream again.
 
-  While tu is set (4.4.4.7), or tv clear, PDUs are played as they come, with no jump and no servo step.
+  While tu is set (4.4.4.7), or gPTP time is uncertain on the board, PDUs are placed by their count and the lock is kept ([how](../docs/developer/media.md#through-a-change-of-the-grandmaster)).
 
-  A PDU stamped more than 4 x PTO ahead is too far in the future to process, and is dropped.
+  A PDU with tv clear is placed by count too.
+
+  A timed PDU stamped more than 2.126 ms ahead (`-e`) is too far in the future to process, and is dropped.
 
 The media block holds each event's raw count: `listener_frames_rx` (PDUs), `_seq_mismatch`, `_late_timestamp`, `_early_timestamp`, `_unsupported_format`, `_media_locked`, `_media_unlocked`, `_jumps`, `_stream_interrupted`, `_timestamp_uncertain` and `_media_restarts`.
 
@@ -437,9 +440,11 @@ The CRF receive path (`src/crf_rx.c`) receives the stream bound by `milan-ctrld`
 
 It counts sequence, mr, tu, format validity (Milan v1.2 Table 7.1), and late or early timestamps, like the AAF listener.
 
+It holds through a change of the grandmaster as the AAF inputs do: the lock stays, the rate is held, and no timestamp is judged ([how](../docs/developer/media.md#through-a-change-of-the-grandmaster)).
+
 MEDIA_LOCKED follows 25 consecutive timestamps on the format's 2 ms grid.
 
-Leaving that grid, toggling mr, or stopping the stream unlocks the media clock. A stopped stream counts STREAM_INTERRUPTED.
+Leaving that grid, toggling mr outside a hold, or stopping the stream unlocks the media clock. A stopped stream counts STREAM_INTERRUPTED.
 
 Its clock is the board's media clock while CLOCK_SOURCE is 1 (the talker's section, above).
 

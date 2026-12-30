@@ -52,7 +52,7 @@ struct gptp_reading test_sleep(const struct gptp_time *clk, int64_t target, cons
 	mono_ns += 125000;
 	assert(++sleeps < 1000);
 	if (mode >= 6 && mode < 9 && sleeps == 39) {
-		media_clock_follow(&clock_source, MEDIA_CLOCK_INTERNAL, NULL, target);
+		media_clock_follow(&clock_source, MEDIA_CLOCK_INTERNAL, NULL, target, target);
 	}
 	if (mode < 9 && sleeps == 40) {
 		// Forward step, or backwards, by much or by just over the longest wait.

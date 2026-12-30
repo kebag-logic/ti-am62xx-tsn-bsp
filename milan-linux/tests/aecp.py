@@ -268,11 +268,13 @@ class Listener(ctypes.Structure):
                 ("timestamp_uncertain", ctypes.c_uint64), ("media_restarts", ctypes.c_uint64),
                 ("underruns", ctypes.c_uint64), ("align_min_ns", ctypes.c_int32), ("align_max_ns", ctypes.c_int32),
                 ("align_avg_ns", ctypes.c_int32), ("margin_min_ns", ctypes.c_int32), ("in_flight_ns", ctypes.c_int64),
-                ("xsk_drops", ctypes.c_uint64), ("milan", Counters)]
+                ("xsk_drops", ctypes.c_uint64), ("hold", ctypes.c_uint8), ("hold_reason", ctypes.c_uint8),
+                ("pad_hold", ctypes.c_uint8 * 6), ("milan", Counters)]
 
 
 class Crf(ctypes.Structure):
-    _fields_ = [("active", ctypes.c_uint8), ("locked", ctypes.c_uint8), ("pad", ctypes.c_uint8 * 6),
+    _fields_ = [("active", ctypes.c_uint8), ("locked", ctypes.c_uint8), ("hold", ctypes.c_uint8),
+                ("hold_reason", ctypes.c_uint8), ("pad", ctypes.c_uint8 * 4),
                 ("stream_id", ctypes.c_uint64)] + [(k, ctypes.c_uint64) for k in (
                     "pdus", "seq_mismatch", "late_timestamp", "early_timestamp", "unsupported_format",
                     "timestamp_uncertain", "media_restarts", "media_locked", "media_unlocked", "stream_interrupted",
@@ -287,7 +289,7 @@ class CrfTx(ctypes.Structure):
 
 
 class Clock(ctypes.Structure):
-    _fields_ = [("source", ctypes.c_uint8), ("locked", ctypes.c_uint8), ("pad", ctypes.c_uint8 * 6),
+    _fields_ = [("source", ctypes.c_uint8), ("locked", ctypes.c_uint8), ("hold", ctypes.c_uint8), ("pad", ctypes.c_uint8 * 5),
                 ("rate_ppb", ctypes.c_int64), ("restarts", ctypes.c_uint64)]
 
 
@@ -327,7 +329,7 @@ SO0_VALUES = {0: 2, 1: 1, 2: 0, 3: 0, 4: 42}
 
 
 class FakeMedia:
-    """milan-mediad's media block (MED1, version 11) with chosen Milan counters: four AAF outputs and inputs, the
+    """milan-mediad's media block (MED1, version 12) with chosen Milan counters: four AAF outputs and inputs, the
     first of each counted, the CRF input after them, every output at the default presentation time offset."""
 
     def __init__(self, name: str):
@@ -344,7 +346,7 @@ class FakeMedia:
         self.f = open(self.path, "r+b")
         self.map = mmap.mmap(self.f.fileno(), size)
         self.m = Media.from_buffer(self.map)
-        self.m.magic, self.m.version, self.m.writer_pid = 0x3144454D, 11, os.getpid()
+        self.m.magic, self.m.version, self.m.writer_pid = 0x3144454D, 12, os.getpid()
         # the 4x4 + CRF model's media plane: four AAF outputs and inputs, the CRF input after them (index 4)
         self.m.n_talkers, self.m.n_listeners = len(AAF_CHANNELS), len(AAF_CHANNELS)
         self.set(listener=dict(frames_rx=8000, seq_mismatch=2, media_locked=3, media_unlocked=2),

@@ -34,9 +34,9 @@
 //     time, as the qual's talker does; and a PDU gone with its stamp), one PDU
 //     in another format, one stamp 100 ms late and one 100 ms early: no
 //     MEDIA_UNLOCKED, no STREAM_INTERRUPTED, and the timeline keeps its epoch
-//     but for tu, whose stamps it does not steer by; tu for 8 s: the lock held
-//     at least 5 s, then let go, and taken again once the timeline follows the
-//     stream after tu.
+//     but for tu, whose stamps it does not steer by until 5 s after it
+//     (uncertain.h); tu for 20 s: the lock held 15 s, then let go once, and
+//     taken again once the timeline follows the stream.
 
 #include "../src/listener.c"
 
@@ -105,6 +105,7 @@ static void setup(unsigned n)
 		st.in[i].offset = off;
 		st.in[i].ch_now = CH;
 		st.in[i].ref = &refs[i];
+		st.in[i].owner = &st;
 		for (unsigned j = 0; j < CH; ++j) {
 			add_route(&st.in[i], j, off + j);
 		}
@@ -153,7 +154,7 @@ static void feed(unsigned k, struct peer_stream *s, unsigned n)
 		struct aaf_pdu p = {.stream_id = s->sid, .seq = s->seq++, .sv = true, .mr = s->mr, .tv = true,
 				    .avtp_timestamp = (uint32_t)t, .format = AAF_FORMAT_INT_32BIT, .nsr = AAF_NSR_48KHZ,
 				    .channels = CH, .bit_depth = 32, .data_len = sizeof payload, .data = payload};
-		now_ns = t - PTO_NS;
+		st.mono = now_ns = t - PTO_NS;
 		pdu_in(&ls, &st.in[k], &p, now_ns);
 		s->off += s->slot;
 	}
@@ -435,7 +436,7 @@ static void board(unsigned k)
 	if (now_ns >= next_follow) {
 		next_follow = now_ns + 100000000;
 		media_clock_follow(&mc, source, source >= MEDIA_CLOCK_AAF0 ? &refs[source - MEDIA_CLOCK_AAF0] : NULL,
-				   now_ns);
+				   now_ns, now_ns);
 	}
 	media_clock_read(&mc, &ls.clock);
 	if (now_ns >= next_report) {
@@ -463,7 +464,7 @@ static void send_pdu(unsigned k, struct peer_stream *s, enum fault f, int64_t of
 			    .avtp_timestamp = (uint32_t)(t + (f == F_STAMP ? off_ns : 0)), .format = AAF_FORMAT_INT_32BIT,
 			    .nsr = AAF_NSR_48KHZ, .channels = ch, .bit_depth = 32, .data_len = 6u * ch * 4u,
 			    .data = payload};
-	now_ns = t - PTO_NS;
+	st.mono = now_ns = t - PTO_NS;
 	pdu_in(&ls, &st.in[k], &p, now_ns);
 	s->off += s->slot;
 	board(k);
@@ -525,8 +526,8 @@ static void test_one_fault(void)
 	}
 }
 
-// CLOCK_SOURCE this input: tu for ms, then 1 s on time. The timeline holds over through tu, and follows the
-// stream's new run after it
+// CLOCK_SOURCE this input: tu for ms, then 6 s on time. The input holds through tu and 5 s more, and the timeline
+// with it; then it follows the stream's new run
 static void tu_for(unsigned ms, bool held)
 {
 	char name[400], d[200];
@@ -539,9 +540,9 @@ static void tu_for(unsigned ms, bool held)
 	reports = locked_reports = 0;
 	play(0, &s, ms, F_TU);
 	uint32_t during = locked_reports, of = reports;
-	play(0, &s, 1000, F_NONE);
+	play(0, &s, 6000, F_NONE);
 	if (held) {
-		snprintf(name, sizeof name, "tu for %u ms (Milan v1.2 4.4.2.3, Annex B.1), then 1 s: no MEDIA_UNLOCKED, "
+		snprintf(name, sizeof name, "tu for %u ms (Milan v1.2 4.4.2.3, Annex B.1), then 6 s: no MEDIA_UNLOCKED, "
 			 "locked at every report", ms);
 		expect(name, 0, 1, 0);
 		snprintf(d, sizeof d, "locked at %u of %u reports during tu, %u of %u in all; STREAM_INTERRUPTED %u",
@@ -552,12 +553,12 @@ static void tu_for(unsigned ms, bool held)
 		      mc.run == refs[0].run, d);
 		return;
 	}
-	// held at least 5 s, then let go; locked again after tu
+	// held 15 s, then let go; locked again after tu
 	snprintf(d, sizeof d, "locked at %u of %u reports during tu (%.2f s), MEDIA_LOCKED %u MEDIA_UNLOCKED %u",
 		 during, of, during * 0.05, locks(0), unlocks(0));
-	snprintf(name, sizeof name, "tu for %u ms: the lock held at least 5 s (Annex B.1), then let go once", ms);
-	check(name, during >= 100u && during < of && unlocks(0) == 1u, d);
-	snprintf(name, sizeof name, "tu for %u ms, then 1 s: locked again once the timeline follows the stream", ms);
+	snprintf(name, sizeof name, "tu for %u ms: the lock held 15 s, then let go once", ms);
+	check(name, during >= 299u && during <= 301u && unlocks(0) == 1u, d);
+	snprintf(name, sizeof name, "tu for %u ms, then 6 s: locked again once the timeline follows the stream", ms);
 	expect(name, 0, 2, 1);
 }
 
@@ -565,7 +566,8 @@ static void test_tu(void)
 {
 	tu_for(250, true);
 	tu_for(4000, true);
-	tu_for(8000, false);
+	tu_for(8000, true);
+	tu_for(20000, false);
 }
 
 int main(void)

@@ -27,9 +27,12 @@
 // (timestamp_interval / base_frequency, 2 ms) times the sequence numbers
 // between them, within STEP_TOL_NS. A step off that grid, a media clock
 // restart, or no Milan PDU for interrupt_ns (STREAM_INTERRUPTED) ends the
-// lock (MEDIA_UNLOCKED). While tu is set the steps are not judged, since the
-// stamps may jump (10.4.5; 10.7, note 2): the grid is taken up again from the
-// next stamp.
+// lock (MEDIA_UNLOCKED). While tu is set no step is judged, nor whether the
+// stamp is late or early, since the stamps may jump (10.4.5; 10.7, note 2): the
+// grid is taken up again from the next stamp. The same holds while this
+// system's own time is uncertain, and until the hold after either ends
+// (uncertain.h): the input stays locked, also over a toggled mr, and shows the
+// rate of before it.
 //
 // The counters are zeroed each time the sink goes from not bound to bound
 // (Milan v1.2 5.3.8.10).
@@ -69,7 +72,8 @@ struct crf_rx_others {
 	int wake;                      // eventfd + 1, zero for callers without a receiver
 	struct {
 		uint64_t stream_id;
-		int64_t at;             // its arrival, gPTP time
+		int64_t at;             // its arrival, gPTP time,
+		int64_t mono;           // and CLOCK_MONOTONIC_RAW
 		uint8_t seq;
 		unsigned len;
 		unsigned generation;
@@ -77,8 +81,8 @@ struct crf_rx_others {
 	} e[CRF_RX_OTHERS];
 };
 
-void crf_rx_post_other(struct crf_rx_others *o, uint64_t stream_id, uint64_t dest_mac, uint8_t seq, int64_t at);
-void crf_rx_post_frame(struct crf_rx_others *o, const uint8_t *frame, size_t len, int64_t at);
+void crf_rx_post_other(struct crf_rx_others *o, uint64_t stream_id, uint64_t dest_mac, uint8_t seq, int64_t at, int64_t mono);
+void crf_rx_post_frame(struct crf_rx_others *o, const uint8_t *frame, size_t len, int64_t at, int64_t mono);
 
 struct crf_rx_cfg {
 	const char *ifname;             // the AVB interface (eth0)

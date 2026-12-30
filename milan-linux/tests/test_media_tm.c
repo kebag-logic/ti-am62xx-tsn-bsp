@@ -709,7 +709,7 @@ static void listener_figures(void)
 	for (unsigned k = 0; k < 15u; ++k) {
 		p[k] = pdu_of(k % 2u, (int32_t)k);
 	}
-	p[1].flags |= MTM_PDU_TU;
+	p[1].flags |= MTM_PDU_TU | MTM_PDU_BY_COUNT;
 	p[2].flags &= (uint8_t)~MTM_PDU_TV;
 	pass_of(p, 15, 4000, MTM_PASS_TICK);
 	pass_of(p, 0, 0, MTM_PASS_TICK);
@@ -957,7 +957,7 @@ static void clock_followed(bool left)
 		} else {
 			media_ref_unlock(&ref);
 		}
-		media_clock_follow(&mc, left && k >= 60u ? MEDIA_CLOCK_AAF0 + 1 : MEDIA_CLOCK_AAF0, &ref, now);
+		media_clock_follow(&mc, left && k >= 60u ? MEDIA_CLOCK_AAF0 + 1 : MEDIA_CLOCK_AAF0, &ref, now, now);
 		clock_tick(&mc);
 		if (k == 49u) {
 			CHECK(s->window[MTM_1S].samples > 5u && s->window[MTM_1S].max == 0 && s->window[MTM_1S].min == 0,

@@ -24,22 +24,28 @@
 //   set (4.4.4.7), UNSUPPORTED_FORMAT a PDU in another format than the input's
 //   (INT32, 48 kHz, channels[k]; another subtype too), LATE_TIMESTAMP a PDU
 //   stamped in the past, or too late for its frames to be played,
-//   EARLY_TIMESTAMP one more than 4 x PTO ahead, which is not played.
+//   EARLY_TIMESTAMP one more than early_ns ahead, which is not played. Both
+//   judge a timestamp that can be trusted: not one with tu, nor one in a hold.
 // * The stream is placed by its first timed PDU; after that each PDU lands 6
 //   frames after the last. A PDU that would land more than a frame away is
 //   placed afresh (`jumps`), and the playback is interrupted
 //   (STREAM_INTERRUPTED, once for a run of jumps). No PDU for interrupt_ns
 //   interrupts it too.
+// * Through uncertain gPTP time, the talker's (tu) or this system's own, a
+//   locked input holds (uncertain.h): a PDU lands where the last left off, plus
+//   the ones lost between them; the lock stays, also over an mr toggle; a step
+//   of gPTP time here moves the stream with it, one interruption. After the
+//   hold the timestamps place it again. A hold ends with its stream.
 // * MEDIA_LOCKED once its stream is synchronized on the board's media clock,
 //   whatever the CLOCK_SOURCE (Milan v1.2 Table 5.6): its last 8 PDUs landed
 //   on the media clock, each where the last left off; and when the media clock
 //   comes from this input, the timeline is locked to the input's current run
 //   (media_clock.h). MEDIA_UNLOCKED once it is not: a jump, at that PDU; an
-//   interruption, an mr toggle or an unbind; the timeline holding over or not
-//   yet following this input's run. One each for each transition. The
-//   playout's servo to the USB host is the host's, not the stream's
-//   (playout.h, milan-dp's playout_locked): a host that has not settled leaves
-//   the inputs locked.
+//   interruption, an mr toggle outside a hold, or an unbind; the timeline
+//   holding over or not yet following this input's run; a hold of 15 s. One
+//   each for each transition. The playout's servo to the USB host is the
+//   host's, not the stream's (playout.h, milan-dp's playout_locked): a host
+//   that has not settled leaves the inputs locked.
 //
 // Every counter of an input is zeroed each time it goes from not bound to
 // bound (5.3.8.10: `binds` in the datapath block).

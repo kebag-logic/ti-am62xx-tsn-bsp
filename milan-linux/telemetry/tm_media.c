@@ -20,6 +20,7 @@
 #include "tm_collect.h"
 
 #include "media_mode.h"
+#include "uncertain.h"
 
 static bool sampled(int32_t interval_min)
 {
@@ -291,10 +292,27 @@ static void locks(struct tm_body *b, const struct milan_media *m)
 	tm_u64(b, m->crf.locked, "descriptor=\"STREAM_INPUT\",index=\"%u\"", m->n_listeners);
 }
 
+// An input's hold through uncertain gPTP time (uncertain.h): 0 none, 1 it holds, 2 it lasted too long and is
+// unlocked. And whose time it is: the talker's (tu), this system's own.
+static void hold(struct tm_body *b, uint8_t state, uint8_t reason, unsigned index)
+{
+	tm_u64(b, state, "descriptor=\"STREAM_INPUT\",index=\"%u\",reason=\"%s\"", index, hold_reason_name(reason));
+}
+
+static void holds(struct tm_body *b, const struct milan_media *m)
+{
+	tm_family(b, "milan_media_hold", "gauge");
+	for (unsigned k = 0; k < n_listeners(m); ++k) {
+		hold(b, m->listener[k].hold, m->listener[k].hold_reason, k);
+	}
+	hold(b, m->crf.hold, m->crf.hold_reason, m->n_listeners);
+}
+
 // The CRF input's last report interval. Each PDU gives it a margin, and a
 // step error too, unless its timestamp is marked uncertain: an interval of
-// those alone reads as a step error of 0. So a 0 is left out when the count
-// of uncertain PDUs rose since the report judged before.
+// those alone reads as a step error of 0, and so does one in a hold. So a 0 is
+// left out in a hold, and when the count of uncertain PDUs rose since the
+// report judged before.
 //
 // Judged once for each report, by its stamp: a page built again from the same
 // report says the same. A count that went back is a new milan-mediad's, or a
@@ -311,7 +329,7 @@ static bool step_measured(const struct milan_media_crf *crf)
 		judged.uncertain = crf->timestamp_uncertain;
 		judged.sample_ns = crf->milan.sample_ns;
 	}
-	return crf->step_err_max_ns != 0 || !judged.rose;
+	return crf->step_err_max_ns != 0 || (!judged.rose && crf->hold == HOLD_NONE);
 }
 
 static void crf_timing(struct tm_body *b, const struct milan_media_crf *crf)
@@ -330,6 +348,8 @@ static void clocks(struct tm_body *b, const struct milan_media *m)
 {
 	tm_scalar_u64(b, "milan_media_clock_locked", "gauge", m->clock.locked);
 	tm_scalar_i64(b, "milan_media_clock_rate_ppb", m->clock.rate_ppb);
+	// 1: the rate of before the hold of the input followed, not measured now
+	tm_scalar_u64(b, "milan_media_clock_rate_held", "gauge", m->clock.hold != HOLD_NONE);
 	tm_scalar_u64(b, "milan_media_clock_restarts_total", "counter", m->clock.restarts);
 	// measured over a locked run (media.h): without one a 0 would read as a perfect match
 	if (m->crf.locked) {
@@ -376,6 +396,7 @@ void tm_collect_media(struct tm_body *b, const struct tm_snap *s)
 		events(b, m);
 	}
 	locks(b, m);
+	holds(b, m);
 	clocks(b, m);
 	media_mode(b, m);
 }

@@ -782,7 +782,7 @@ LISTENER_RX_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/da
 	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c src/loop_prof.c
 # also as it is with the media telemetry (_tm): the same PDUs, the same frames to the USB host
 check: $(O)/test_listener_rx $(O)/test_listener_rx_tm
-$(O)/test_listener_rx $(O)/test_listener_rx_tm: tests/test_listener_rx.c src/listener.c src/media_tm.c \
+$(O)/test_listener_rx $(O)/test_listener_rx_tm: tests/test_listener_rx.c tests/listener_rig.h src/listener.c src/media_tm.c \
 		$(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(if $(findstring _tm,$(notdir $@)),-DMEDIA_TM=1 src/media_tm.c) -o $@ tests/test_listener_rx.c \
@@ -791,6 +791,27 @@ $(O)/test_listener_rx $(O)/test_listener_rx_tm: tests/test_listener_rx.c src/lis
 check-listener-rx: $(O)/test_listener_rx $(O)/test_listener_rx_tm
 	$(O)/test_listener_rx
 	$(O)/test_listener_rx_tm
+
+# the inputs through a change of the grandmaster (uncertain.h): the rule alone, the AAF inputs (what the USB host hears,
+# with and without the media telemetry) and the CRF input
+LISTENER_HOLD := $(O)/test_listener_hold $(O)/test_listener_hold_tm
+$(LISTENER_HOLD): tests/test_listener_hold.c tests/listener_rig.h src/listener.c src/media_tm.c $(LISTENER_RX_SRCS) src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) $(if $(findstring _tm,$(notdir $@)),-DMEDIA_TM=1 src/media_tm.c) -o $@ tests/test_listener_hold.c \
+		$(LISTENER_RX_SRCS) -lm -lpthread -lrt
+$(O)/test_crf_hold: tests/test_crf_hold.c src/crf_rx.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/*.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_crf_hold.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c -lm -lpthread -lrt
+$(O)/test_uncertain: tests/test_uncertain.c src/gptp_time.c src/uncertain.h src/gptp_time.h src/gptp_shm.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_uncertain.c src/gptp_time.c -lm
+check: check-hold
+.PHONY: check-hold
+check-hold: $(LISTENER_HOLD) $(O)/test_crf_hold $(O)/test_uncertain
+	$(O)/test_uncertain
+	$(O)/test_listener_hold
+	$(O)/test_listener_hold_tm
+	$(O)/test_crf_hold
 
 # its loop with and without MEDIA_TM (listener_tm.c, listener.c) on the same PDUs: the same decisions, line by line
 LISTENER_SAME := $(O)/test_listener_same $(O)/test_listener_same_tm

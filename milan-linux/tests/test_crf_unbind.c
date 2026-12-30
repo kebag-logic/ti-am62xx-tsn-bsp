@@ -16,7 +16,10 @@ int main(void)
     running.milan.value[MILAN_SI_MEDIA_LOCKED]=1;
     for (unsigned scenario=0; scenario<5; scenario++) {
         dp.sinks[0]=bound;
-        struct milan_media_crf rep=running;
+        // in a hold, which goes with the stream
+        struct crf_run run={.rep=running,.hold={.state=HOLD_ON,.reason=HOLD_BY_TALKER}};
+        run.rep.hold=HOLD_ON;
+        x.run=&run;
         enum cstate state=C_RUNNING;
         bool have_seq=true;
         struct grid grid={.have=true};
@@ -26,18 +29,20 @@ int main(void)
         if (scenario==1) dp.sinks[0].started=0;
         if (scenario==2) dp.sinks[0].binds++;
         if (scenario==3) shmblk_begin(&dp);
-        interrupt(&x,&rep,&state,&have_seq,&grid);
+        interrupt(&x,&run.rep,&state,&have_seq,&grid);
         if (scenario==3) shmblk_end(&dp);
         if (scenario<4) {
-            assert(rep.milan.value[MILAN_SI_STREAM_INTERRUPTED]==0);
-            assert(rep.stream_interrupted==0 && rep.locked && rep.active);
+            assert(run.rep.milan.value[MILAN_SI_STREAM_INTERRUPTED]==0);
+            assert(run.rep.stream_interrupted==0 && run.rep.locked && run.rep.active);
             assert(state==C_RUNNING && have_seq && grid.have);
+            assert(run.hold.state==HOLD_ON && run.rep.hold==HOLD_ON);
         } else {
             // An unchanged live binding must still count genuine packet loss.
-            assert(rep.milan.value[MILAN_SI_STREAM_INTERRUPTED]==1);
-            assert(rep.stream_interrupted==1 && !rep.locked && !rep.active);
-            assert(rep.milan.value[MILAN_SI_MEDIA_UNLOCKED]==1);
+            assert(run.rep.milan.value[MILAN_SI_STREAM_INTERRUPTED]==1);
+            assert(run.rep.stream_interrupted==1 && !run.rep.locked && !run.rep.active);
+            assert(run.rep.milan.value[MILAN_SI_MEDIA_UNLOCKED]==1);
             assert(state==C_WAITING && !have_seq && !grid.have);
+            assert(run.hold.state==HOLD_NONE && run.rep.hold==HOLD_NONE);
         }
     }
     puts("test_crf_unbind: PASS (unbind, stop, rebind, busy writer, genuine loss)");

@@ -78,7 +78,7 @@ static struct milan_media_crf exercise(bool shared)
         uint8_t frame[2048];
         size_t n=crf_build(frame,sizeof frame,dst,src,&p);
         assert(n);
-        if(shared) crf_rx_post_frame(&box,frame,n,base-2000000+2000000LL*i);
+        if(shared) crf_rx_post_frame(&box,frame,n,base-2000000+2000000LL*i,base-2000000+2000000LL*i);
         else assert(send(pair[0],frame,n,0)==(ssize_t)n);
         usleep(2000);
     }
@@ -101,7 +101,7 @@ static void other_subtype(void)
 {
     start();
     int64_t base=(gptp_now(&clk)/MILAN_OBS_CLASS_A_NS+80)*MILAN_OBS_CLASS_A_NS;
-    for (unsigned i=0;i<3;i++) crf_rx_post_other(&box,1,0x91e0f000fe01ULL,(uint8_t)i,base+i*500000LL);
+    for (unsigned i=0;i<3;i++) crf_rx_post_other(&box,1,0x91e0f000fe01ULL,(uint8_t)i,base+i*500000LL,base+i*500000LL);
     struct milan_media_crf r={0};
     for (unsigned i=0; r.unsupported_format<3 && i<1000; i++) {
         usleep(1000);
@@ -128,17 +128,17 @@ int main(void)
     struct crf_pdu p={.sv=true,.stream_id=1,.seq=7,.type=1,.base_frequency=48000,
         .timestamp_interval=96,.n_timestamps=1,.vlan_tci=0x6002};
     uint8_t f[2048]; size_t n=crf_build(f,sizeof f,dst,src,&p);
-    crf_rx_post_frame(&box,f,n,1234);
+    crf_rx_post_frame(&box,f,n,1234,1234);
     memset(f,0,sizeof f); // UMEM may be reused immediately.
     assert(box.e[0].at==1234 && box.e[0].seq==7 && box.e[0].len==n);
     assert(crf_parse(box.e[0].frame,n,&p) && p.seq==7);
     n=crf_build(f,sizeof f,dst,src,&p);
-    for(unsigned i=1;i<CRF_RX_OTHERS;i++)crf_rx_post_frame(&box,f,n,1234);
-    crf_rx_post_frame(&box,f,n,1234);
+    for(unsigned i=1;i<CRF_RX_OTHERS;i++)crf_rx_post_frame(&box,f,n,1234,1234);
+    crf_rx_post_frame(&box,f,n,1234,1234);
     assert(atomic_load(&box.head)==CRF_RX_OTHERS && atomic_load(&box.dropped)==1);
     atomic_store(&box.tail,CRF_RX_OTHERS);
     atomic_store(&box.generation,9);
-    crf_rx_post_frame(&box,f,n,1235);
+    crf_rx_post_frame(&box,f,n,1235,1235);
     assert(box.e[0].generation==9 && box.e[0].at==1235);
     puts("PASS CRF handoff: actual socket/shared state machines; 80 PDUs, counters, clock lock, wakeup, another subtype by interval, UMEM lifetime, bounded overflow, wrap/generation");
     return 0;

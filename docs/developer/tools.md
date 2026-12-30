@@ -76,8 +76,9 @@ Before the first start of `milan-mediad` the page holds the control plane's line
 |---|---|---|
 | `link_up`, `gm_id` | what `milan-ctrld` told the media plane | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L201) |
 | `source<k>=`, `sink<k>=` | each stream's ID, address, VLAN, state | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L201) |
-| `clock_source`, `clock_locked` | the media clock and its lock | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L298) |
+| `clock_source`, `clock_locked`, `clock_rate_held` | the media clock, its lock, and 1 while its rate is held | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L298) |
 | `talker_*`, `listener_*`, `crf_*` | stream health counters | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L298) |
+| `listener_hold`, `crf_hold`, `_hold_reason` | an input's [hold](media.md#through-a-change-of-the-grandmaster) and whose time it is for | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L298) |
 | `talker_late_worst_ns`, `_late_worst_wake_ns`, `_late_last_ns` | with diagnostics on: the worst send delay since start, that slot's late wake, the time of the last late slot | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L310) |
 | `milan_stream_input<k>=` | counters as GET_COUNTERS serves them | [Milan counters](../manager/milan-counters.md) |
 

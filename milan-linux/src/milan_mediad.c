@@ -65,6 +65,7 @@
 #include "loopback.h"
 #include "playout.h"
 #include "talker.h"
+#include "uncertain.h"
 
 static struct {
 	const char *ifname;
@@ -616,7 +617,7 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 // input k's. A source whose receive path does not run here has no reference:
 // the media clock is then not locked to it (media_clock.h).
 static void follow_clock_source(struct media_clock *mc, const struct milan_dp *dp, struct media_ref *refs, bool crf,
-				unsigned n_inputs, int64_t now)
+				unsigned n_inputs, const struct gptp_reading *now)
 {
 	struct milan_dp d;
 	// Contention is not a request for INTERNAL. A transient fallback can
@@ -632,7 +633,7 @@ static void follow_clock_source(struct media_clock *mc, const struct milan_dp *d
 	} else if (source >= MEDIA_CLOCK_AAF0 && source - MEDIA_CLOCK_AAF0 < n_inputs) {
 		ref = &refs[1 + source - MEDIA_CLOCK_AAF0];
 	}
-	media_clock_follow(mc, source, ref, now);
+	media_clock_follow(mc, source, ref, now->gptp, now->mono);
 }
 
 // The headphone jack's channels: a stereo pair (the AEM's "Jack Out L" and "Jack Out R")
@@ -1677,20 +1678,15 @@ static int run(int argc, char **argv)
 		m.gptp_rate_ppb = (int64_t)((gptp_time_rate(&clk) - 1.0) * 1e9);
 		m.gptp_residual_ns = clk.residual_ns;
 		m.gptp_calibrated = clk.calibrated;
-		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
+		const struct gptp_reading read_at = gptp_read(&clk);
+		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, &read_at);
 		if (telemetry) {
 			media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
 							 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});
 		}
 		m.clock.source = mclock.source;
-		// CLOCK_DOMAIN 0's lock (aecp_far.c): an AAF clock source lost is still
-		// locked while the timeline holds over for it (MEDIA_CLOCK_HOLDOVER_NS),
-		// as Milan v1.2 5.3.11.2 leaves "locked" to the manufacturer and Annex
-		// B.1 recommends that holdover; unlocked once it expires. mclock.locked
-		// itself stays the reference's (the listener's synchronized() reads it)
-		bool held = mclock.following && mclock.lost && mclock.ref_source == mclock.source &&
-			    mclock.source >= MEDIA_CLOCK_AAF0;
-		m.clock.locked = mclock.locked || held;
+		m.clock.hold = mclock.hold;
+		m.clock.locked = media_clock_domain_locked(&mclock);    // CLOCK_DOMAIN 0's (aecp_far.c)
 		m.clock.rate_ppb = media_clock_rate_ppb(&mclock);
 		m.clock.restarts = mclock.restarts;
 		// Start of the read interval: consumers can prove an after-event bracket.

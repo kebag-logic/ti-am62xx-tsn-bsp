@@ -2,6 +2,17 @@
 
 **Level: Entry**
 
+## After 4.1.1 (no version yet)
+
+### Audio over the network
+
+- A change of the grandmaster no longer silences the inputs for up to 2.5 s ([how](docs/developer/media.md#through-a-change-of-the-grandmaster)). Shown on a model, not on a board.
+- They stay locked and play on, with one interruption of about 2 ms.
+- A talker that marks its time as uncertain from its first packet on is played. Before, it stayed silent.
+- The same holds for the clock stream (CRF): the media clock keeps its rate, and starts again once at most.
+- A stream that ends meanwhile unlocks as at any other time.
+- `milan-dp` and the telemetry page show such a hold and its reason: `listener_hold`, `crf_hold`, `clock_rate_held`.
+
 ## 4.1.1 (unreleased)
 
 Hosts see USB device revision 41.01 (`0x4101`).

@@ -30,6 +30,7 @@
 #include "proc_runs.h"
 #include "shmblk.h"
 #include "usb_missed.h"
+#include "uncertain.h"
 
 static const char *const PORT_STATES[] = {
 	"INITIALIZING", "LISTENING", "PRE_MASTER", "MASTER", "SLAVE",
@@ -298,6 +299,8 @@ int main(int argc, char **argv)
 	printf("n_talkers=%u\nn_listeners=%u\nclock_source=%u\nclock_locked=%u\nclock_rate_ppb=%lld\nclock_restarts=%llu\n",
 	       m.n_talkers, m.n_listeners, m.clock.source, m.clock.locked, (long long)m.clock.rate_ppb,
 	       (unsigned long long)m.clock.restarts);
+	// 1: the rate of before a hold through uncertain gPTP time, not measured now (uncertain.h)
+	printf("clock_rate_held=%u\n", m.clock.hold != HOLD_NONE);
 	// stream 0's keys are talker_*, listener_*; stream k's talker<k>_*, listener<k>_*
 	for (unsigned i = 0; i < m.n_talkers && i < MILAN_MEDIA_MAX_AAF; ++i) {
 		char p[16];
@@ -338,6 +341,7 @@ int main(int argc, char **argv)
 		       (unsigned long long)l->media_restarts, p, (unsigned long long)(l->underruns + m.playout.underruns),
 		       p, l->margin_min_ns, p, (long long)l->in_flight_ns, p, l->transport, p, l->huge, p,
 		       (unsigned long long)l->xsk_drops);
+		printf("%s_hold=%s\n%s_hold_reason=%s\n", p, hold_name(l->hold), p, hold_reason_name(l->hold_reason));
 		if (milan_listener_aligned(l)) {        // else no figure, not a zero
 			printf("%s_align_min_ns=%d\n%s_align_max_ns=%d\n%s_align_avg_ns=%d\n", p, l->align_min_ns, p,
 			       l->align_max_ns, p, l->align_avg_ns);
@@ -363,6 +367,7 @@ int main(int argc, char **argv)
 	       (unsigned long long)x->media_locked, (unsigned long long)x->media_unlocked,
 	       (unsigned long long)x->stream_interrupted, (unsigned long long)x->grid_breaks,
 	       (long long)x->rate_ppb, x->step_err_max_ns, x->margin_min_ns);
+	printf("crf_hold=%s\ncrf_hold_reason=%s\n", hold_name(x->hold), hold_reason_name(x->hold_reason));
 	const struct milan_media_crf_tx *y = &m.crf_tx;
 	printf("crftx_active=%u\ncrftx_stream_id=%016llx\ncrftx_dest_mac=%012llx\ncrftx_pdus=%llu\n"
 	       "crftx_send_errors=%llu\ncrftx_starts=%llu\ncrftx_stops=%llu\n",

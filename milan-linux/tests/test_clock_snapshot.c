@@ -19,13 +19,13 @@ int main(void)
     refs[4] = (struct media_ref){.run=1, .locked=true, .first_ts=1000000000,
                                .last_ts=1025000000, .samples=1200};
     // Stream packets are on the grid, but its selected reference is not mature yet.
-    follow_clock_source(&mc, &dp, refs, true, 4, 1025000000);
+    follow_clock_source(&mc, &dp, refs, true, 4, &(struct gptp_reading){.gptp = 1025000000, .mono = 1025000000});
     ls.clock=mc;
     set_locked(&in.rep, synchronized(&ls,3,&in,source));
     assert(!in.rep.locked);
     struct media_clock before=mc;
     shmblk_begin(&dp);
-    follow_clock_source(&mc, &dp, refs, true, 4, 1026000000);
+    follow_clock_source(&mc, &dp, refs, true, 4, &(struct gptp_reading){.gptp = 1026000000, .mono = 1026000000});
     ls.clock=mc;
     set_locked(&in.rep, synchronized(&ls,3,&in,source));
     if (memcmp(&mc,&before,sizeof mc) || in.rep.locked) {
@@ -34,17 +34,17 @@ int main(void)
         return 1;
     }
     shmblk_end(&dp);
-    follow_clock_source(&mc, &dp, refs, true, 4, 1027000000);
+    follow_clock_source(&mc, &dp, refs, true, 4, &(struct gptp_reading){.gptp = 1027000000, .mono = 1027000000});
     ls.clock=mc; set_locked(&in.rep,synchronized(&ls,3,&in,source));
     refs[4].last_ts=1250000000; refs[4].samples=12000;
-    follow_clock_source(&mc, &dp, refs, true, 4, 1250000000);
+    follow_clock_source(&mc, &dp, refs, true, 4, &(struct gptp_reading){.gptp = 1250000000, .mono = 1250000000});
     ls.clock=mc; set_locked(&in.rep,synchronized(&ls,3,&in,source));
     assert(in.rep.media_locked==1 && in.rep.media_unlocked==0);
     // A real source selection is still honored, including INTERNAL and absent dp.
     dp.clock_source=MEDIA_CLOCK_INTERNAL;
-    follow_clock_source(&mc, &dp, refs, true, 4, 1251000000);
+    follow_clock_source(&mc, &dp, refs, true, 4, &(struct gptp_reading){.gptp = 1251000000, .mono = 1251000000});
     assert(mc.source==MEDIA_CLOCK_INTERNAL);
-    follow_clock_source(&mc, NULL, refs, true, 4, 1252000000);
+    follow_clock_source(&mc, NULL, refs, true, 4, &(struct gptp_reading){.gptp = 1252000000, .mono = 1252000000});
     assert(mc.source==MEDIA_CLOCK_INTERNAL);
     puts("PASS clock snapshot: busy writer, AAF 1/0 acquisition, valid source change");
     return 0;

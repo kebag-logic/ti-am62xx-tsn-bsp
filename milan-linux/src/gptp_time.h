@@ -69,6 +69,7 @@ struct gptp_model {
 	_Atomic int64_t phc_ref;        // the PHC at the anchor (ns)
 	_Atomic double rate;            // PHC ns per CLOCK_MONOTONIC_RAW ns
 	_Atomic uint32_t jumps;         // measurements that had a new step of the PHC in them, by flexptpd's count
+	_Atomic uint32_t steps;         // the discontinuities of this time: those, and each miss too large for drift
 };
 _Static_assert(ATOMIC_LONG_LOCK_FREE == 2 && ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2 &&
 	       sizeof(_Atomic double) == sizeof(int64_t), "a model field takes no lock");
@@ -78,6 +79,7 @@ struct gptp_reading {
 	int64_t gptp;                   // ns
 	int64_t mono;                   // CLOCK_MONOTONIC_RAW at that time (ns)
 	uint32_t jumps;                 // the model's jumps in it, 0 without a PHC
+	uint32_t steps;                 // and its steps
 };
 
 struct gptp_point {
@@ -196,8 +198,8 @@ static inline uint32_t gptp_time_jumps(const struct gptp_time *g)
 	return g->model[0].jumps;
 }
 
-// The model's gPTP time at a CLOCK_MONOTONIC_RAW reading, and the jumps in it.
-static inline int64_t gptp_at_jumps(const struct gptp_time *g, int64_t mono, uint32_t *jumps)
+// The model's gPTP time at the CLOCK_MONOTONIC_RAW time r->mono, and the jumps and steps in it.
+static inline void gptp_read_at(const struct gptp_time *g, struct gptp_reading *r)
 {
 	int64_t mono_ref, phc_ref;
 	double rate;
@@ -210,7 +212,8 @@ static inline int64_t gptp_at_jumps(const struct gptp_time *g, int64_t mono, uin
 		mono_ref = atomic_load_explicit(&m->mono_ref, memory_order_relaxed);
 		phc_ref = atomic_load_explicit(&m->phc_ref, memory_order_relaxed);
 		rate = atomic_load_explicit(&m->rate, memory_order_relaxed);
-		*jumps = atomic_load_explicit(&m->jumps, memory_order_relaxed);
+		r->jumps = atomic_load_explicit(&m->jumps, memory_order_relaxed);
+		r->steps = atomic_load_explicit(&m->steps, memory_order_relaxed);
 		atomic_thread_fence(memory_order_acquire);
 
 		if (atomic_load_explicit(&g->seq, memory_order_relaxed) == before) {
@@ -218,7 +221,16 @@ static inline int64_t gptp_at_jumps(const struct gptp_time *g, int64_t mono, uin
 		}
 	}
 
-	return phc_ref + (int64_t)((double)(mono - mono_ref) * rate);
+	r->gptp = phc_ref + (int64_t)((double)(r->mono - mono_ref) * rate);
+}
+
+// The model's gPTP time at a CLOCK_MONOTONIC_RAW reading, and the jumps in it.
+static inline int64_t gptp_at_jumps(const struct gptp_time *g, int64_t mono, uint32_t *jumps)
+{
+	struct gptp_reading r = {.mono = mono};
+	gptp_read_at(g, &r);
+	*jumps = r.jumps;
+	return r.gptp;
 }
 
 static inline int64_t gptp_at(const struct gptp_time *g, int64_t mono)
@@ -243,7 +255,7 @@ static inline struct gptp_reading gptp_read(const struct gptp_time *g)
 
 	clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
 	r.mono = ts_ns(&ts);
-	r.gptp = gptp_at_jumps(g, r.mono, &r.jumps);
+	gptp_read_at(g, &r);
 	return r;
 }
 

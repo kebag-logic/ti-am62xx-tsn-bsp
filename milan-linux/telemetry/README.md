@@ -26,6 +26,8 @@ A report's least and greatest are measured with DIAG on only. Without them the p
 
 A path that never started has no `milan_usb_rate_ratio`; one that stopped shows 1. `milan_crf_rate_ppb` is there only while the CRF input is locked.
 
+`milan_media_hold{descriptor,index,reason}` is an input's [hold](../../docs/developer/media.md#through-a-change-of-the-grandmaster): 0 none, 1 holding, 2 lost and unlocked. `milan_media_clock_rate_held` is 1 while the media clock's rate is not measured.
+
 ## The data path
 
 ```text
@@ -91,6 +93,7 @@ A figure nothing measured is left out, never shown as 0. Each has its own eviden
 | the playout's time after the presentation time | it is 0: the playout never ran |
 | the late packets of an input, the CRF output's send errors | the program does not count them: the counters' valid bits |
 | how the streams run, and their faults | milan-mediad has not said its mode yet, or predates it |
+| the CRF input's step error of 0 | in a [hold](../../docs/developer/media.md#through-a-change-of-the-grandmaster): no step is judged |
 | the link's speed | no carrier: the PHY driver then still gives one |
 
 The fault readings need a `milan-mediad` of 4.1.0-rc1 or later: an earlier development build that says its mode reads 0 for each.

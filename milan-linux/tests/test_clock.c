@@ -17,6 +17,8 @@
 //     slots back on the 125 us grid;
 //   - an AAF clock source unbound and back on the held timeline within the
 //     holdover is no restart; off it, its mr toggled, or after 5.5 s, it is;
+//   - how long a reference is lost is measured by the monotonic clock: a step
+//     of gPTP time neither shortens nor prolongs it;
 //   - a reader that finds the writer mid-update keeps its last view, at once,
 //     and takes the new timeline once the writer is done.
 
@@ -26,6 +28,7 @@
 #include <time.h>
 
 #include "media_clock.h"
+#include "uncertain.h"
 
 static int failures;
 
@@ -46,6 +49,12 @@ static void check(const char *what, int ok, const char *detail)
 static void point(struct media_ref *r, unsigned events, bool locked)
 {
 	media_ref_point(r, events == 0u, locked, T0 + (int64_t)events * EVENT_NS, (uint64_t)events * EVENT_SAMPLES);
+}
+
+// The main loop's pass while gPTP time does not step: the monotonic clock runs with it
+static void follow(struct media_clock *mc, unsigned source, const struct media_ref *ref, int64_t now)
+{
+	media_clock_follow(mc, source, ref, now, now);
 }
 
 static void test_internal(void)
@@ -84,7 +93,7 @@ static void test_follow(void)
 		point(&ref, k, k >= 25);
 	}
 	int64_t now = T0 + 25 * (int64_t)EVENT_NS - 2000000;
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
 	media_clock_read(&mc, &v);
 	check("a 50 ms run is not followed yet: INTERNAL's grid, not locked, no new epoch",
 	      !v.following && !v.locked && v.epoch == 0, "");
@@ -94,7 +103,7 @@ static void test_follow(void)
 		point(&ref, k, true);
 	}
 	now = T0 + 250 * (int64_t)EVENT_NS - 2000000;
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
 	media_clock_read(&mc, &v);
 	int64_t fa = media_clock_frame_at(&before, now + MEDIA_CLOCK_LEAD_NS);
 	int64_t moved = media_clock_time_of(&v, fa) - media_clock_time_of(&before, fa);
@@ -119,7 +128,7 @@ static void test_follow(void)
 	}
 	struct media_clock prev = v;
 	now += 50 * (int64_t)EVENT_NS;
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
 	media_clock_read(&mc, &v);
 	int64_t g = media_clock_frame_at(&prev, now);
 	moved = media_clock_time_of(&v, g) - media_clock_time_of(&prev, g);
@@ -129,22 +138,22 @@ static void test_follow(void)
 	// unlocked: holdover
 	media_ref_unlock(&ref);
 	prev = v;
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000);
 	media_clock_read(&mc, &v);
 	check("the reference unlocked: holding over, not locked, the timeline unmoved, the same epoch",
 	      !v.locked && v.following && v.epoch == 1 && v.anchor_ts == prev.anchor_ts && v.period_ns == prev.period_ns,
 	      "");
 
 	// lost for MEDIA_CLOCK_LOSS_NS: the holdover is a restart, once, the timeline still unmoved
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000 + MEDIA_CLOCK_LOSS_NS - 1);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000 + MEDIA_CLOCK_LOSS_NS - 1);
 	media_clock_read(&mc, &v);
 	check("lost a nanosecond less than MEDIA_CLOCK_LOSS_NS: the same epoch", v.epoch == 1, "");
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000 + MEDIA_CLOCK_LOSS_NS);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000 + MEDIA_CLOCK_LOSS_NS);
 	media_clock_read(&mc, &v);
 	check("lost MEDIA_CLOCK_LOSS_NS: a new epoch, holding over, not locked, the timeline unmoved",
 	      v.epoch == 2 && !v.locked && v.following && v.anchor_ts == prev.anchor_ts && v.period_ns == prev.period_ns,
 	      "");
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 200000000 + 2 * MEDIA_CLOCK_LOSS_NS);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 200000000 + 2 * MEDIA_CLOCK_LOSS_NS);
 	media_clock_read(&mc, &v);
 	check("still lost: no other epoch", v.epoch == 2, "");
 
@@ -153,20 +162,20 @@ static void test_follow(void)
 		media_ref_point(&ref, k == 0, k >= 25, T0 + 1000000000 + (int64_t)k * EVENT_NS + 777, (uint64_t)k * 96u);
 	}
 	now = T0 + 1000000000 + 250 * (int64_t)EVENT_NS - 2000000;
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
 	media_clock_read(&mc, &v);
 	check("a new run: a new epoch, locked", v.epoch == 3 && v.locked, "");
 
 	// an mr toggled on the reference: its run ends, and the next, 250 ms of points, is followed 300 ms after
 	// the loss, within MEDIA_CLOCK_LOSS_NS: one restart
 	media_ref_unlock(&ref);
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 100000000);
 	int64_t r0 = now + 150000000;
 	for (unsigned k = 0; k <= 125; ++k) {
 		media_ref_point(&ref, k == 0, k >= 25, r0 + (int64_t)k * EVENT_NS + 333, (uint64_t)k * 96u);
 	}
 	now = r0 + 125 * (int64_t)EVENT_NS;
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now);
 	media_clock_read(&mc, &v);
 	snprintf(d, sizeof d, "epoch %u", v.epoch);
 	check("a new run after a shorter loss (an mr toggled on the reference): one new epoch, locked",
@@ -174,7 +183,7 @@ static void test_follow(void)
 
 	// back to INTERNAL
 	prev = v;
-	media_clock_follow(&mc, MEDIA_CLOCK_INTERNAL, NULL, now);
+	follow(&mc, MEDIA_CLOCK_INTERNAL, NULL, now);
 	media_clock_read(&mc, &v);
 	fa = media_clock_frame_at(&prev, now + MEDIA_CLOCK_LEAD_NS);
 	moved = media_clock_time_of(&v, fa) - media_clock_time_of(&prev, fa);
@@ -188,7 +197,7 @@ static void test_follow(void)
 	// on INTERNAL's grid, an input set that is not usable yet: the grid holds, and the loss pending from
 	// before is no restart (only a followed reference's loss is)
 	media_ref_unlock(&ref);
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 2 * MEDIA_CLOCK_LOSS_NS);
+	follow(&mc, MEDIA_CLOCK_CRF, &ref, now + 2 * MEDIA_CLOCK_LOSS_NS);
 	media_clock_read(&mc, &v);
 	check("INTERNAL's grid, an input set that is not usable yet: no restart, not following, not locked",
 	      v.epoch == 5 && !v.following && !v.locked, "");
@@ -221,14 +230,14 @@ static unsigned aaf_gap(struct media_clock *mc, struct media_track *t, struct me
 	media_track_end(t, r);
 	int64_t lost = T0 + llround((double)*k * PDU_NS);
 	for (int64_t now = lost + 100000000; now < lost + gap_ns; now += 100000000) {
-		media_clock_follow(mc, MEDIA_CLOCK_AAF0, r, now);
+		follow(mc, MEDIA_CLOCK_AAF0, r, now);
 	}
 	*k += llround((double)gap_ns / PDU_NS);
 	int64_t now = aaf_feed(t, r, *k, 2500, off_ns, restart);
 	*k += 2500;
 	struct media_clock held;
 	media_clock_read(mc, &held);
-	media_clock_follow(mc, MEDIA_CLOCK_AAF0, r, now);
+	follow(mc, MEDIA_CLOCK_AAF0, r, now);
 	struct media_clock v;
 	media_clock_read(mc, &v);
 	int64_t fa = media_clock_frame_at(&held, now + MEDIA_CLOCK_LEAD_NS);
@@ -246,7 +255,7 @@ static void test_aaf_holdover(void)
 	int64_t k = 0;
 	int64_t now = aaf_feed(&t, &ref, k, 4000, 0, false);
 	k += 4000;
-	media_clock_follow(&mc, MEDIA_CLOCK_AAF0, &ref, now);
+	follow(&mc, MEDIA_CLOCK_AAF0, &ref, now);
 	media_clock_read(&mc, &v);
 	check("AAF 0 followed: one epoch, locked", v.following && v.locked && v.epoch == 1, "");
 
@@ -273,6 +282,107 @@ static void test_aaf_holdover(void)
 	e = aaf_gap(&mc, &t, &ref, &k, 6000000000, 0, false, &moved);
 	snprintf(d, sizeof d, "%u epochs", e);
 	check("a 6 s loss: two restarts (the holdover's end, the return), as before the holdover", e == 2u, d);
+}
+
+// Back from a hold, the reference has as long as any other to give a run to
+// follow: one that starts and never gets there is lost
+static void test_return_has_a_limit(void)
+{
+	struct media_clock mc;
+	struct media_ref r = {0};
+	media_clock_init(&mc);
+	const int64_t t0 = 1000000000;
+	media_ref_point(&r, true, false, t0, 0);
+	media_ref_point(&r, false, true, t0 + 1000000000, 48000);
+	int64_t now = t0 + 1000000000;
+	follow(&mc, MEDIA_CLOCK_CRF, &r, now);
+	media_ref_hold(&r, HOLD_ON);
+	follow(&mc, MEDIA_CLOCK_CRF, &r, now += 100000000);
+	follow(&mc, MEDIA_CLOCK_CRF, &r, now += 10ll * MEDIA_CLOCK_LOSS_NS);
+	check("a hold: the domain locked, without a limit", mc.hold == HOLD_ON && media_clock_domain_locked(&mc) && mc.epoch == 1, "");
+	media_ref_point(&r, true, false, now, 0);
+	follow(&mc, MEDIA_CLOCK_CRF, &r, now + MEDIA_CLOCK_LOSS_NS - 1);
+	check("on the way back: the domain still locked", mc.hold == HOLD_ON && media_clock_domain_locked(&mc) && mc.epoch == 1, "");
+	follow(&mc, MEDIA_CLOCK_CRF, &r, now + MEDIA_CLOCK_LOSS_NS);
+	follow(&mc, MEDIA_CLOCK_CRF, &r, now + 2 * MEDIA_CLOCK_LOSS_NS);
+	check("not back after MEDIA_CLOCK_LOSS_NS: no hold, the domain unlocked, one restart",
+	      mc.hold == HOLD_NONE && !media_clock_domain_locked(&mc) && mc.epoch == 2, "");
+}
+
+// That limit goes by the monotonic clock: gPTP time can step on the way back
+static void test_return_outlives_a_step(void)
+{
+	static const int64_t by[] = {-3600000000000, 3600000000000};
+	for (unsigned i = 0; i < sizeof by / sizeof by[0]; ++i) {
+		const int64_t gptp = T0 + 1000000000, mono = 5000000000;
+		struct media_clock mc;
+		struct media_ref r = {0};
+		media_clock_init(&mc);
+		media_ref_point(&r, true, false, T0, 0);
+		media_ref_point(&r, false, true, gptp, 48000);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp, mono);
+		media_ref_hold(&r, HOLD_ON);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp, mono);
+		media_ref_point(&r, true, false, gptp + by[i], 0);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp + by[i] + MEDIA_CLOCK_LOSS_NS - 1, mono + MEDIA_CLOCK_LOSS_NS - 1);
+		const bool before = media_clock_domain_locked(&mc);
+		media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, gptp + by[i] + MEDIA_CLOCK_LOSS_NS, mono + MEDIA_CLOCK_LOSS_NS);
+		check("on the way back, gPTP time steps: the domain locked for 0.5 s all the same", before && !media_clock_domain_locked(&mc), "");
+	}
+}
+
+// The clock source is lost by its hold and unbound, another one that is not
+// bound either is set, and the first again: nothing is followed, and the
+// domain does not say so
+static void test_lost_outlives_another_source(void)
+{
+	struct media_clock mc;
+	struct media_ref r[2] = {0};
+	media_clock_init(&mc);
+	media_ref_point(&r[0], true, false, T0, 0);
+	media_ref_point(&r[0], false, true, T0 + 1000000000, 48000);
+	int64_t now = T0 + 1000000000;
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now);
+	media_ref_hold(&r[0], HOLD_ON);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += 100000000);
+	media_ref_hold(&r[0], HOLD_LOST);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += HOLD_LOST_NS);
+	media_ref_unlock(&r[0]);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += 1000000000);
+	follow(&mc, MEDIA_CLOCK_AAF0 + 1u, &r[1], now += 1000000000);
+	follow(&mc, MEDIA_CLOCK_AAF0, &r[0], now += 1000000000);
+	check("a lost clock source, another one set and the first again: the domain unlocked", !media_clock_domain_locked(&mc), "");
+	follow(&mc, MEDIA_CLOCK_INTERNAL, NULL, now += 1000000000);
+	check("INTERNAL after it: locked, no hold", media_clock_domain_locked(&mc) && mc.hold == HOLD_NONE, "");
+}
+
+// How long a reference has been lost goes by the monotonic clock: gPTP time steps when the grandmaster goes, and that
+// one can be the clock source too
+static void test_loss_outlives_a_step(void)
+{
+	static const int64_t by[] = {-3600000000000, -5000000000, 5000000000};
+	for (unsigned i = 0; i < 2u * sizeof by / sizeof by[0]; ++i) {
+		const bool aaf = i % 2u != 0u;
+		const unsigned source = aaf ? MEDIA_CLOCK_AAF0 : MEDIA_CLOCK_CRF;
+		const int64_t after = MEDIA_CLOCK_LOSS_NS + (aaf ? MEDIA_CLOCK_HOLDOVER_NS : 0ll);
+		const int64_t gptp = T0 + 1000000000, mono = 5000000000;
+		struct media_clock mc;
+		struct media_ref r = {0};
+		media_clock_init(&mc);
+		media_ref_point(&r, true, false, T0, 0);
+		media_ref_point(&r, false, true, gptp, 48000);
+		media_clock_follow(&mc, source, &r, gptp, mono);
+		media_ref_unlock(&r);
+		media_clock_follow(&mc, source, &r, gptp, mono);
+		media_clock_follow(&mc, source, &r, gptp + by[i / 2u] + after - 1, mono + after - 1);
+		const uint32_t before = mc.epoch;
+		media_clock_follow(&mc, source, &r, gptp + by[i / 2u] + after, mono + after);
+		char d[96];
+		snprintf(d, sizeof d, "epoch %u, then %u", before, mc.epoch);
+		check(aaf ? "an AAF reference lost, gPTP time steps: given up after 5.5 s all the same" :
+			    "a CRF reference lost, gPTP time steps: given up after 0.5 s all the same",
+		      before == 1u && mc.epoch == 2u && !media_clock_domain_locked(&mc), d);
+	}
 }
 
 // A reader that finds the writer mid-update keeps its last view, at once: not
@@ -310,6 +420,10 @@ int main(void)
 	test_internal();
 	test_follow();
 	test_aaf_holdover();
+	test_return_has_a_limit();
+	test_return_outlives_a_step();
+	test_lost_outlives_another_source();
+	test_loss_outlives_a_step();
 	test_reader_keeps_its_view();
 	printf("test_clock: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
 	return failures == 0 ? 0 : 1;
