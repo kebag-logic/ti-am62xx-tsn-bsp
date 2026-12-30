@@ -124,8 +124,12 @@ while [ "$i" -lt 30 ] && [ "$(b_locked)" != 1111 ]; do
 done
 echo "[INFO] B's inputs locked: $(b_locked) after ${i} s"
 
-if ! python3 -I "$HERE/jack.py" --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
+if python3 -I "$HERE/jack.py" --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
 	--mediad-b "$MEDIAD_B" --ppm "$JPPM" --latency-us "$JLAT"; then
+	# it has stopped B's milan-mediad; only this shell can ask how that ended
+	ended=0; wait "$MEDIAD_B" || ended=$?
+	check "B's milan-mediad stopped without an error" "$ended" "exit $ended"
+else
 	fail=1
 fi
 # what the disk did to the simulated card's recording: a refused write is a FAIL (tests/recording.sh)

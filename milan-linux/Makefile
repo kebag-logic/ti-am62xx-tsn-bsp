@@ -222,6 +222,7 @@ check-programs: all check-playout-sampling check-backpressure check-phyreg check
 	tests/test_loop_mark.sh
 	tests/test_record_bracket.sh
 	python3 -I tests/test_licence.py
+	python3 -I tests/test_jack_counts.py
 	python3 -I tests/test_check_order.py MILAN_FPGA=$(MILAN_FPGA)
 # the daemons on links of their own, each script in a private network namespace: what a controller and the bridges see
 # (check-control), and the streams (check-streams)

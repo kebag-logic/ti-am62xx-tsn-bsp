@@ -93,9 +93,11 @@ start_ctrld_b() {
 # with AVB_DIAGNOSTICS=1, exported above: each input's PDU count with the
 # time it was counted at, which places its stream on the codec's timeline
 # (tests/jack_late.py grade)
+# -q: 8 ms of queue, 6.6 ms of them in the codec's buffer, as in run-netns-jack.sh and for its reason: the host
+# check allows a wake-up 5 ms late, and the product's 4 ms leave 2.6 there (#389)
 start_mediad_b() { # <-j PCM> <log>
 	"$B/milan-mediad" -i veth1 -r listener,crf -c 32 -l 8,8,8,8 -S -50 -P 0 -o 50000000 \
-		-e 200000000 -Q 20000000 -T 100000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
+		-e 200000000 -Q 20000000 -T 100000000 -q 8000000 -j "$1" -d "$DPB" -m "$MDB" > "$2" 2>&1 &
 	MB=$!
 	PIDS="$PIDS $MB"
 }
@@ -169,9 +171,13 @@ fi
 
 # 3. the restored map on the jack, from each row's stream's first PDU at B (the
 # codec's first frame when the codec came after the streams)
-if ! python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
+if python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
 	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB" \
 	--appear-ms "$JAPPEAR"; then
+	# it has stopped B's milan-mediad; only this shell can ask how that ended
+	ended=0; wait "$MB" || ended=$?
+	check "B's milan-mediad stopped without an error" "$ended" "exit $ended"
+else
 	fail=1
 fi
 if [ "$JAPPEAR" -gt 0 ]; then
