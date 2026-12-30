@@ -117,7 +117,8 @@ struct input {
 	int64_t last_rx;
 	int64_t next_f;                 // the media clock frame its next PDU lands on
 	unsigned on_clock;              // PDUs in a row that landed where expected
-	uint8_t placed_seq;             // sequence_num of the last PDU placed: those since are lost, or not played
+	unsigned skipped;               // PDUs of its stream since the last one placed, received and not played
+	uint8_t placed_seq;             // sequence_num of the last PDU placed
 	bool held;                      // the last timed PDU was off the media clock, placed where the stream left off
 	struct hold hold;               // through uncertain gPTP time (uncertain.h)
 	bool by_count;                  // the last PDU was placed by count, not by its timestamp
@@ -339,6 +340,7 @@ static void stop_playback(const struct listener *ls, struct input *in)
 	in->state = L_WAITING;
 	in->have_seq = false;
 	in->on_clock = 0;
+	in->skipped = 0;
 	in->held = false;
 	stream_clock_end(in, HOLD_NONE);
 }
@@ -724,6 +726,7 @@ static unsigned follow(struct listener *ls, struct state *st)
 			in->have_mr = false;
 			in->restart_owed = false;
 			in->on_clock = 0;
+			in->skipped = 0;
 			in->held = false;
 			in->holding = false;
 			in->hold = (struct hold){0};
@@ -769,14 +772,13 @@ static bool goes_by_count(const struct state *st, struct input *in, bool tu)
 	return tu || in->hold.state != HOLD_NONE;
 }
 
-// Whether `missed` PDUs before this one are more than an interruption is long.
-// The stream plays, so they cannot be lost: sequence_num went back, and this
-// PDU is one that came twice, or late. A timestamp says where a PDU goes, so
-// one that has it is a repeat only if the stream is past it.
-static bool repeated(const struct listener_cfg *c, const struct input *in, unsigned missed, size_t frames, bool timed, int64_t f)
+// Placed by count, a PDU has to be the next one, or one after a few lost: more
+// PDUs before it than an interruption is long cannot be lost from a stream that
+// plays. sequence_num went back then: the PDU came twice, or late, and its
+// frames are played already.
+static bool repeated(const struct listener_cfg *c, int64_t missed)
 {
-	return (int64_t)missed * (int64_t)frames * 1000000000 / MEDIA_CLOCK_RATE > c->interrupt_ns &&
-	       (!timed || f + (int64_t)frames <= in->next_f);
+	return missed * 1000000000 / MEDIA_CLOCK_RATE > c->interrupt_ns;
 }
 
 // A PDU placed by count lost frames: the playout was past them. One time is an
@@ -865,13 +867,12 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	// interval apart on their stamps, however the receive batches them
 	int64_t t_pres = now + (int32_t)(pdu->avtp_timestamp - (uint32_t)now);
 	int64_t at = pdu->tv ? t_pres : now;
-#if MEDIA_TM
-	const uint8_t gap = in->have_seq ? (uint8_t)(pdu->seq - in->last_seq - 1u) : 0u; // sequence_num skipped
-#endif
+	unsigned gap = 0;               // PDUs lost before this one
 	if (in->have_seq && pdu->seq != (uint8_t)(in->last_seq + 1u)) {
 		rep->seq_mismatch++;
 		media_diag_note(in->diag_path, MEDIA_RX_SEQ_GAP, 1);
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_SEQ_NUM_MISMATCH, at);
+		gap = (uint8_t)(pdu->seq - in->last_seq - 1u);
 	}
 	in->last_seq = pdu->seq;
 	in->have_seq = true;
@@ -909,7 +910,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 #if MEDIA_TM
 	const unsigned index = (unsigned)(in - in->owner->in);
 	mtm_pdu_in(&in->owner->tm, (struct mtm_pdu){
-		.margin = (int32_t)margin, .seq = pdu->seq, .gap = gap,
+		.margin = (int32_t)margin, .seq = pdu->seq, .gap = (uint8_t)gap,
 		.flags = (uint8_t)(index | (pdu->tv ? MTM_PDU_TV : 0u) | (pdu->tu ? MTM_PDU_TU : 0u) |
 				   (by_count ? MTM_PDU_BY_COUNT : 0u))});
 #endif
@@ -931,6 +932,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		milan_obs_note(&in->obs, &rep->milan, MILAN_SI_UNSUPPORTED_FORMAT, at);
 		// its frames are silence, as a lost PDU's; nothing to play for
 		// interrupt_ns, though PDUs of another format arrive, interrupts it
+		in->skipped++;
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
 			stop_playback(ls, in);
 		}
@@ -944,6 +946,7 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 		// too far in the future to process (Milan v1.2 Table 5.6): not played,
 		// its frames silent as a lost PDU's, so a run of them interrupts the
 		// playback as a gap would
+		in->skipped++;
 		if (in->state == L_RUNNING && now - in->last_rx > c->interrupt_ns) {
 			stop_playback(ls, in);
 		}
@@ -956,28 +959,30 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	// a timestamp to place and steer by: valid (tv), and certain; otherwise
 	// the PDU follows the last one
 	const bool timed = pdu->tv && !by_count;
+	// the PDUs between the last one placed and this one: lost on the way
+	// (SEQ_NUM_MISMATCH), or received and not played (another format, too
+	// early); their frames are silence, and the stream is still on the clock.
+	// Without a timestamp to show it, sequence_num alone says how many: not
+	// what was counted since, which a PDU that came twice would add to
+	const unsigned since = timed ? gap + in->skipped
+				     : in->state == L_RUNNING ? (uint8_t)(pdu->seq - in->placed_seq - 1u) : 0u;
+	const int64_t missed = (int64_t)since * (int64_t)frames;
+	if (!timed && repeated(c, missed)) {
+		if (media_diagnostics)
+			media_trace_note(in->diag_path, &trace);
+		return;                 // the stream does not move
+	}
+	int64_t f = timed ? media_clock_frame_at(&ls->clock, t_pres) : counted_frame(ls, in, margin, now, missed);
+	rep->frames_rx++;
+	in->last_rx = now;
+	if (media_diagnostics && timed) {
+		rep->margin_min_ns = margin < rep->margin_min_ns ? (int32_t)margin : rep->margin_min_ns;
+	}
 	if (!pdu->tv && in->state == L_WAITING) {
 		stream_clock_end(in, HOLD_NONE);
 		if (media_diagnostics)
 			media_trace_note(in->diag_path, &trace);
 		return;                 // nothing to place the stream's first frame by
-	}
-	// the PDUs between the last one placed and this one: lost on the way
-	// (SEQ_NUM_MISMATCH), or received and not played (another format, too
-	// early); their frames are silence, and the stream is still on the clock
-	const unsigned behind = in->state == L_RUNNING ? (uint8_t)(pdu->seq - in->placed_seq - 1u) : 0u;
-	const int64_t missed = (int64_t)behind * (int64_t)frames;
-	int64_t f = timed ? media_clock_frame_at(&ls->clock, t_pres) : counted_frame(ls, in, margin, now, missed);
-	if (repeated(c, in, behind, frames, timed, f)) {
-		if (media_diagnostics)
-			media_trace_note(in->diag_path, &trace);
-		return;                 // played already; the stream does not move
-	}
-	in->placed_seq = pdu->seq;
-	rep->frames_rx++;
-	in->last_rx = now;
-	if (media_diagnostics && timed) {
-		rep->margin_min_ns = margin < rep->margin_min_ns ? (int32_t)margin : rep->margin_min_ns;
 	}
 	// the media clock the stream carries, for the board's timeline: each
 	// timed stamp the stream is placed by (below); one it cannot steer by
@@ -985,6 +990,8 @@ static void pdu_in(struct listener *ls, struct input *in, const struct aaf_pdu *
 	if (!timed) {
 		stream_clock_end(in, in->hold.state);
 	}
+	in->skipped = 0;
+	in->placed_seq = pdu->seq;
 	bool held = false;
 	bool late = false;              // LATE_TIMESTAMP (below)
 	if (in->state == L_WAITING) {
@@ -1181,6 +1188,7 @@ static void pdu_other(struct listener *ls, struct input *in, uint8_t seq, int64_
 	milan_obs_note(&in->obs, &rep->milan, MILAN_SI_UNSUPPORTED_FORMAT, now);
 	// its frames are silence, as a lost PDU's; nothing to play for
 	// interrupt_ns, though PDUs of another format arrive, interrupts it
+	in->skipped++;
 	if (in->state == L_RUNNING && now - in->last_rx > ls->cfg.interrupt_ns) {
 		stop_playback(ls, in);
 	}

@@ -27,6 +27,7 @@
 enum oddity {
 	NONE,
 	LOST_1, LOST_12, LOST_15_APART, LOST_25,
+	LOST_AT_BOARD_STEP,             // the 11 around the board's step, 0.5 s after the talker's
 	GAP_20_MS,                      // no PDU, longer than an interruption
 	REPEATED_1, REPEATED_300,       // each sent twice
 	CLEAR_1, CLEAR_24, CLEAR_HALF,  // tu not set on the second, on 24 in a row, on every other one
@@ -50,7 +51,8 @@ struct change {
 	unsigned source;                // CLOCK_SOURCE
 	// what the rule of #370 allows
 	unsigned silent_ms;
-	unsigned interrupted, unlocked, restarts;
+	unsigned interrupted;           // exactly: each break is counted, once
+	unsigned unlocked, restarts;    // at most
 	bool lost;                      // the hold is longer than 15 s: it must show as unlocked, once
 };
 
@@ -67,6 +69,7 @@ static struct fate fate_of(enum oddity o, uint64_t k)
 	case LOST_12: f.lost = k >= 800u && k < 812u; break;
 	case LOST_15_APART: f.lost = k % 1000u == 7u && k < 15000u; break;
 	case LOST_25: f.lost = k >= 800u && k < 825u; break;
+	case LOST_AT_BOARD_STEP: f.lost = k >= 3995u && k < 4006u; break;
 	case GAP_20_MS: f.lost = k >= 800u && k < 960u; break;
 	case REPEATED_1: f.twice = k == 800u; break;
 	case REPEATED_300: f.twice = k >= 800u && k < 1100u; break;
@@ -213,7 +216,7 @@ static struct heard change_run(const struct change *c)
 
 static bool as_ruled(const struct change *c, const struct heard *h)
 {
-	return h->silent <= MS(c->silent_ms) && h->silent_locked <= MS(c->silent_ms < LOCKED_MS ? c->silent_ms : LOCKED_MS) && h->interrupted <= c->interrupted &&
+	return h->silent <= MS(c->silent_ms) && h->silent_locked <= MS(c->silent_ms < LOCKED_MS ? c->silent_ms : LOCKED_MS) && h->interrupted == c->interrupted &&
 	       h->unlocked <= c->unlocked && (h->unlocked == 1u || !c->lost) && h->restarts <= c->restarts && h->wrong == 0u && h->locked && h->playing;
 }
 
@@ -239,6 +242,9 @@ static const struct change changes[] = {
 	{.what = "+1 s, the talker first, mr toggled at its step", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5500), .oddity = MR_FIRST, ONE_BREAK},
 	{.what = "-1 s, the board first, mr toggled at the talker's step", .secs = 14, UNCERTAIN_LATER, BOTH(-NS_S, 5500, 5000), .oddity = MR_FIRST, ONE_BREAK},
 	{.what = "+1 s, the talker first, mr, the stream the clock source", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5500), .oddity = MR_FIRST, .source = AAF, ONE_BREAK, .restarts = 1},
+	{.what = "+1 s, the talker first, 11 PDUs lost at the board's step", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5500), .oddity = LOST_AT_BOARD_STEP, ONE_BREAK},
+	{.what = "the talker's stamps 0.2 ms further ahead from then on", .secs = 14, UNCERTAIN, .talker = {.at_ms = 5000, .ns = 200000}, .silent_ms = 1, .interrupted = 1},
+	{.what = "the talker's stamps 0.5 ms less far ahead from then on", .secs = 14, UNCERTAIN, .talker = {.at_ms = 5000, .ns = -500000}, .silent_ms = 1, .interrupted = 1},
 	// 2. the talker away from the board's time for 2 s, and back
 	{.what = "stamps 1 s ahead", .secs = 12, UNCERTAIN, AWAY(NS_S)},
 	{.what = "stamps 1 s behind", .secs = 12, UNCERTAIN, AWAY(-NS_S)},
@@ -261,10 +267,10 @@ static const struct change changes[] = {
 	{.what = "1 s ahead, 300 PDUs repeated", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = REPEATED_300},
 	// 4. tu from the first PDU, and for long
 	{.what = "tu from the first PDU for ever, near stamps", .secs = 12, .tu_ms = {0, 12000}},
-	{.what = "tu from the first PDU for ever, 40 ppm apart", .secs = 70, .tu_ms = {0, 70000}, .ppm = 40, .ppm_ms = {1, 70000}, .silent_ms = 20, .interrupted = 3, .unlocked = 3},
+	{.what = "tu from the first PDU for ever, 40 ppm apart", .secs = 70, .tu_ms = {0, 70000}, .ppm = 40, .ppm_ms = {1, 70000}, .silent_ms = 2, .interrupted = 1},
 	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1, .lost = true},
 	{.what = "tu for 20 s, the stream the clock source", .secs = 35, .tu_ms = {5000, 25000}, .source = AAF, .unlocked = 1, .lost = true, .restarts = 1},
-	{.what = "tu for 5 s, the board 50 ppm off meanwhile", .secs = 20, .tu_ms = {5000, 10000}, .ppm = 50, .ppm_ms = {5000, 10000}, .silent_ms = 1, .interrupted = 1},
+	{.what = "tu for 5 s, the board 50 ppm off meanwhile", .secs = 20, .tu_ms = {5000, 10000}, .ppm = 50, .ppm_ms = {5000, 10000}, .silent_ms = 1},
 };
 
 int main(int argc, char **argv)

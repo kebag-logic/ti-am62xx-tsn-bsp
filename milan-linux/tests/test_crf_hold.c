@@ -26,6 +26,7 @@ static int test_clock(clockid_t id, struct timespec *ts);
 
 #define NS_S 1000000000ll
 #define NS_MS 1000000ll
+#define RATE_PPB 5000                   // 200 ns of jitter over the 50 ms a run takes to lock
 #define MONO0 (1000 * NS_S)
 #define GPTP0 1700000000000000000ll
 #define PTO_NS (2 * NS_MS)
@@ -108,6 +109,7 @@ struct change {
 	unsigned tu_ms[2];
 	struct step talker, board;
 	unsigned lost_ms;               // the PDU of this time is lost
+	int64_t jitter_ns;              // every other stamp is this much late
 	unsigned unlocked;              // MEDIA_UNLOCKED, by the rule of #370
 };
 
@@ -123,7 +125,7 @@ static void crf_pdu_of(const struct change *c, unsigned ms, uint8_t seq)
 	struct crf_pdu p = {.sv = true, .stream_id = SID, .seq = seq, .type = CRF_TYPE_AUDIO_SAMPLE, .base_frequency = 48000,
 			    .timestamp_interval = 96, .n_timestamps = 1, .vlan_tci = 0x6002,
 			    .tu = ms >= c->tu_ms[0] && ms < c->tu_ms[1]};
-	p.timestamps[0] = (uint64_t)(GPTP0 + ms * NS_MS + stepped(&c->talker, ms) + PTO_NS);
+	p.timestamps[0] = (uint64_t)(GPTP0 + ms * NS_MS + stepped(&c->talker, ms) + PTO_NS) + (uint64_t)(ms % 4u == 0u ? c->jitter_ns : 0);
 	uint8_t frame[2048];
 	const size_t n = crf_build(frame, sizeof frame, dst, src, &p);
 	assert(n != 0u);
@@ -136,6 +138,7 @@ static void crf_pdu_of(const struct change *c, unsigned ms, uint8_t seq)
 struct seen {
 	unsigned unlocked_ms;
 	uint32_t unlocked, interrupted;
+	int64_t rate_ppb;               // the largest rate shown while locked: the talker's clock runs true
 	bool locked;                    // at the end
 };
 
@@ -158,6 +161,10 @@ static struct seen change_run(const struct change *c)
 			unlocked0 = rep->milan.value[MILAN_SI_MEDIA_UNLOCKED];
 			interrupted0 = rep->milan.value[MILAN_SI_STREAM_INTERRUPTED];
 		}
+		if (ms >= 2000u && rep->locked) {
+			const int64_t rate = rep->rate_ppb < 0 ? -rep->rate_ppb : rep->rate_ppb;
+			s.rate_ppb = rate > s.rate_ppb ? rate : s.rate_ppb;
+		}
 		s.unlocked_ms += ms >= 2000u && !rep->locked ? 1u : 0u;
 	}
 	s.unlocked = rep->milan.value[MILAN_SI_MEDIA_UNLOCKED] - unlocked0;
@@ -177,6 +184,8 @@ static const struct change changes[] = {
 	{.what = "new time +1 s, the board first, the talker 0.5 s later", .secs = 14, UNCERTAIN_LATER, BOTH(NS_S, 5500, 5000)},
 	{.what = "new time -1 s, the board first, the talker 0.5 s later", .secs = 14, UNCERTAIN_LATER, BOTH(-NS_S, 5500, 5000)},
 	{.what = "new time +1 s, both at once", .secs = 14, UNCERTAIN, BOTH(NS_S, 5000, 5000)},
+	{.what = "+1 s, the board first, between two PDUs", .secs = 14, UNCERTAIN_LATER, BOTH(NS_S, 5500, 5001)},
+	{.what = "-1 s, the talker first, 200 ns of jitter", .secs = 14, UNCERTAIN, BOTH(-NS_S, 5000, 5500), .jitter_ns = 200},
 	{.what = "stamps 1 s ahead", .secs = 12, UNCERTAIN, .talker = {5000, 7000, NS_S}},
 	{.what = "stamps 1 s behind", .secs = 12, UNCERTAIN, .talker = {5000, 7000, -NS_S}},
 	{.what = "near stamps, 1 PDU lost", .secs = 12, UNCERTAIN, .lost_ms = 6000},
@@ -188,19 +197,19 @@ int main(int argc, char **argv)
 	const bool table = argc > 1 && strcmp(argv[1], "-t") == 0;
 	int failures = 0;
 	if (table) {
-		printf("%-58s %10s  %4s %4s  end\n", "case (CRF input)", "unlocked s", "INT", "UNL");
+		printf("%-58s %10s  %4s %4s %8s  end\n", "case (CRF input)", "unlocked s", "INT", "UNL", "ppb");
 	}
 	for (unsigned k = 0; k < sizeof changes / sizeof changes[0]; ++k) {
 		const struct change *c = &changes[k];
 		const struct seen s = change_run(c);
-		const bool ok = s.unlocked == c->unlocked && s.interrupted == 0u && s.locked;
+		const bool ok = s.unlocked == c->unlocked && s.interrupted == 0u && s.locked && s.rate_ppb <= RATE_PPB;
 		failures += ok ? 0 : 1;
 		if (table) {
-			printf("%-58s %10.3f  %4u %4u  %s%s\n", c->what, s.unlocked_ms / 1e3, s.interrupted, s.unlocked,
+			printf("%-58s %10.3f  %4u %4u %8lld  %s%s\n", c->what, s.unlocked_ms / 1e3, s.interrupted, s.unlocked, (long long)s.rate_ppb,
 			       s.locked ? "locked" : "unlocked", ok ? "" : "  <- not as ruled");
 		} else {
-			printf("[%s] %s: unlocked for %.3f s, MEDIA_UNLOCKED %u (%u), STREAM_INTERRUPTED %u, at the end %s\n",
-			       ok ? "PASS" : "FAIL", c->what, s.unlocked_ms / 1e3, s.unlocked, c->unlocked, s.interrupted,
+			printf("[%s] %s: unlocked for %.3f s, MEDIA_UNLOCKED %u (%u), STREAM_INTERRUPTED %u, rate shown at most %lld ppb off, at the end %s\n",
+			       ok ? "PASS" : "FAIL", c->what, s.unlocked_ms / 1e3, s.unlocked, c->unlocked, s.interrupted, (long long)s.rate_ppb,
 			       s.locked ? "locked" : "unlocked");
 		}
 	}
