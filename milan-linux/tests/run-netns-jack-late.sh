@@ -171,9 +171,13 @@ fi
 
 # 3. the restored map on the jack, from each row's stream's first PDU at B (the
 # codec's first frame when the codec came after the streams)
-if ! python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
+if python3 -I "$HERE/jack_late.py" grade --b-mac 02:00:00:00:00:02 --wav "$TMP/jack.wav" --log "$TMP/mediad-b.log" \
 	--mediad-b "$MB" --ppm "$JPPM" --latency-us "$JLAT" --milan-dp "$B/milan-dp" --dp "$DPB" --md "$MDB" \
 	--appear-ms "$JAPPEAR"; then
+	# it has stopped B's milan-mediad; only this shell can ask how that ended
+	ended=0; wait "$MB" || ended=$?
+	check "B's milan-mediad stopped without an error" "$ended" "exit $ended"
+else
 	fail=1
 fi
 if [ "$JAPPEAR" -gt 0 ]; then

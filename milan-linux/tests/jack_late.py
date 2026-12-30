@@ -132,10 +132,9 @@ def main() -> int:
                      "before it") if int(a.appear_ms) > 0 else stream_starts(a.milan_dp, a.dp, a.md, a.wav))
     time.sleep(SETTLE_S)
 
-    end = jack.frames_of(a.wav)         # graded up to here
-    lines = jack.stop_and_read(g, int(a.mediad_b), a.log)
-    left, right = jack.load(a.wav)
-    n = len(left)
+    n = jack.frames_of(a.wav)           # graded up to here
+    early, log = jack.stop_and_read(g, int(a.mediad_b), a.log, n)
+    left, right = (channel[:n] for channel in jack.load(a.wav))
     sounds = [sounding(ch) for ch in (left, right)]
     together = sounding(left, right)
     both = next((i for i in range(n) if left[i] and right[i]), n)
@@ -146,7 +145,7 @@ def main() -> int:
             and together - max(starts) < jack.RATE // 2,
             f"L (stream 0) sounds from frame {sounds[0]}, R (stream 1) from {sounds[1]}, both together from "
             f"{together}; their streams from {starts} of {n} ({seen})")
-    jack.graded(g, left, right, both + jack.TRANSIENT, end, float(a.ppm), lines, a.log, a.latency_us)
+    jack.graded(g, left, right, both + jack.TRANSIENT, n, float(a.ppm), early, log, a.latency_us)
     print(f"jack-late: {'FAIL (%d failed)' % g.failed if g.failed else 'PASS'}")
     return 1 if g.failed else 0
 

@@ -4,8 +4,9 @@
 """test_jack_counts.py - a codec that ran dry fails the jack's tests, however little it lost (#389; tests/jack.py).
 
 The rate alone does not show it: a few missing frames stay within its limit, and the recording has no step there. So
-the tests compare all that milan-mediad reports of the jack's playout, up to a report after the graded part. Here:
-made-up recordings and reports, and a stand-in daemon to stop."""
+the tests compare all that milan-mediad reports of the jack's playout, until a report has counted the graded part. That
+takes a while after the recording's end, which must not change any other result. Here: made-up recordings and reports,
+and a stand-in daemon to stop."""
 
 import contextlib
 import io
@@ -29,21 +30,24 @@ class Codec(unittest.TestCase):
     """A wrong rate and a codec that ran dry are a failure each."""
 
     PPM = 150.0
+    N = 12 * jack.RATE                              # the recording's frames
+    ENOUGH = jack.frames_to_count(N)                # the count of a report that has seen them all
+    LATENCY = "jack latency 1200 us measured after placement"
 
     @staticmethod
-    def report(frames: int, underruns: int, jumps: int = 0, state: str = "active, locked") -> str:
-        return (f"jack {state} | frames {frames} placements 1 jumps {jumps} underruns {underruns} | pitch 999850 "
+    def report(frames: int, underruns: int, jumps: int = 0, state: str = "active, locked", pitch: int = 999850) -> str:
+        return (f"jack {state} | frames {frames} placements 1 jumps {jumps} underruns {underruns} | pitch {pitch} "
                 "queue 384 | presentation error avg 5 ns")
 
-    def failed_rows(self, reports: list[str], rate_ppm: float = PPM) -> list[str]:
-        """The rows that jack.graded fails, on 12 s of a codec that takes the frames at rate_ppm off gPTP."""
-        n = 12 * jack.RATE
-        left = array("i", (int(32 * i / (1 + rate_ppm * 1e-6)) for i in range(n)))
+    def failed_rows(self, reports: list[str], rate_ppm: float = PPM, early: tuple = (LATENCY,)) -> list[str]:
+        """The rows that jack.graded fails, on a codec that takes the frames at rate_ppm off gPTP. The log has the
+        first report and `early` when the recording ends, and the other reports when milan-mediad has stopped."""
+        left = array("i", (int(32 * i / (1 + rate_ppm * 1e-6)) for i in range(self.N)))
         right = array("i", (x + jack.R_USB - jack.L_USB for x in left))
-        with tempfile.NamedTemporaryFile("w+") as log, contextlib.redirect_stdout(io.StringIO()) as said:
-            log.write("\n".join(["jack latency 1200 us measured after placement", *reports]) + "\n")
-            log.flush()
-            jack.graded(peer.Grader(), left, right, 0, n, self.PPM, jack.jack_lines(log.name), log.name, "1100")
+        log = [*early, *reports]
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            jack.graded(peer.Grader(), left, right, 0, self.N, self.PPM, "\n".join(log[:len(early) + 1]),
+                        "\n".join(log), "1100")
         return [x for x in said.getvalue().splitlines() if x.startswith("[FAIL]")]
 
     def test_a_good_run(self):
@@ -74,7 +78,7 @@ class Codec(unittest.TestCase):
         r = self.report
         for name, reports in {
             "one report": [r(100, 3)],
-            "none of the graded end": [r(100, 3), r(12 * jack.RATE - 1, 3)],
+            "none of the graded end": [r(100, 3), r(self.ENOUGH - 1, 3)],
             "one report twice": [r(100, 3), r(100, 3)],
             "a second run": [r(600_000, 3), r(100, 3), r(700_000, 3)],
             "one not understood": [r(100, 3), "jack active, locked | frames 5", r(600_000, 3)],
@@ -82,38 +86,61 @@ class Codec(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(len(self.failed_rows(reports)), 2)
 
+    def test_what_comes_after_the_end_cures_nothing(self):
+        r = self.report
+        good = r(self.ENOUGH, 3)
+        for row, failed in {
+            "servo locked": self.failed_rows([r(100, 3, pitch=1_000_000), good]),
+            "logged the latency": self.failed_rows([r(100, 3), self.LATENCY, good], early=()),
+        }.items():
+            with self.subTest(row):
+                self.assertEqual(len(failed), 1, failed)
+                self.assertIn(row, failed[0])
+
 
 class End(unittest.TestCase):
-    """milan-mediad plays on until one more report has come, and its log is read when it has stopped."""
+    """milan-mediad plays on until a report has counted what is graded, and its log is read when it has stopped."""
 
-    # reports, then again after a second or not at all; and says one thing more as it stops
+    END = 700_000
+    ENOUGH = jack.frames_to_count(END)
+    # one report, after a second one more; and says one thing more as it is asked to stop, if it does not end before
     DAEMON = """
 trap 'echo "$LAST" >> "$LOG"; exit 0' TERM
 echo "$FIRST" >> "$LOG"
 sleep 1
-[ -z "$SECOND" ] || echo "$SECOND" >> "$LOG"
+echo "$SECOND" >> "$LOG"
+[ -z "$ENDS" ] || exit 17
 while :; do sleep 0.01; done
 """
 
-    def read_at_end(self, second: str, last: str) -> tuple[int, list[str]]:
-        first = Codec.report(100, 3)
+    def read_at_end(self, first: str, second: str, last: str = "stopped", ends: str = "") -> tuple[int, list[str]]:
+        """The rows that failed, and what the finished log has more than the early one."""
         with tempfile.NamedTemporaryFile("r") as log, contextlib.redirect_stdout(io.StringIO()), \
              patch.object(jack, "REPORT_S", 3):
             daemon = subprocess.Popen(["sh", "-c", self.DAEMON], env={**os.environ, "LOG": log.name, "FIRST": first,
-                                                                      "SECOND": second, "LAST": last})
+                                                                      "SECOND": second, "LAST": last, "ENDS": ends})
             jack.wait_for(lambda: first in Path(log.name).read_text(), 10)
             g = peer.Grader()
-            lines = jack.stop_and_read(g, daemon.pid, log.name)
+            with patch.object(jack, "wait_for", lambda *_: daemon.wait()) if ends else contextlib.nullcontext():
+                early, text = jack.stop_and_read(g, daemon.pid, log.name, self.END)
             daemon.wait()
-        self.assertEqual(lines[0], first)
-        return g.failed, lines[1:]
+        self.assertEqual(early.splitlines(), [first])
+        return g.failed, text.splitlines()[1:]
 
-    def test_one_more_report_and_what_comes_as_it_stops(self):
-        second, last = Codec.report(600_000, 3), Codec.report(610_000, 4)
-        self.assertEqual(self.read_at_end(second, last), (0, [second, last]))
+    def test_a_report_that_counts_the_end_and_what_comes_after_it(self):
+        second, last = Codec.report(self.ENOUGH, 3), Codec.report(self.ENOUGH + 5000, 4)
+        self.assertEqual(self.read_at_end(Codec.report(100, 3), second, last), (0, [second, last]))
 
-    def test_no_more_report_is_a_failure(self):
-        self.assertEqual(self.read_at_end("", "stopped"), (1, []))
+    def test_a_new_report_with_old_counts_is_a_failure(self):
+        for name, first, second in (("under the end", 100, self.END - 1000),
+                                    ("the end, without what was queued", 100, self.END),
+                                    ("the same twice", self.ENOUGH, self.ENOUGH)):
+            with self.subTest(name):
+                self.assertEqual(self.read_at_end(Codec.report(first, 3), Codec.report(second, 3))[0], 1)
+
+    def test_a_daemon_that_ended_by_itself_is_a_failure(self):
+        second = Codec.report(self.ENOUGH, 3)
+        self.assertEqual(self.read_at_end(Codec.report(100, 3), second, ends="yes"), (1, [second]))
 
 
 if __name__ == "__main__":
