@@ -26,7 +26,7 @@ python3 tools/check_privacy.py --commits origin/main..HEAD
 
 `make check` runs `tools/local-ci.sh`: the version gate, the documentation checks and the suites that [Offline tests](offline-tests.md#the-suites) marks as in `make check`. Run the others by hand when your change touches them.
 
-It is made of three parts, and CI runs each as a job of its own: [the parts of `make check`](#the-parts-of-make-check).
+It is made of parts, and CI runs each as a job of its own: [the parts of `make check`](#the-parts-of-make-check).
 
 The second line is [the privacy scan](#the-privacy-scan), a CI job of its own. Put the branch your pull request targets in place of `main`.
 
@@ -38,7 +38,7 @@ An outside contributor posts the result of both on the pull request. A maintaine
 
 No pull request is reviewed or merged without a signed local CI run at its current head.
 
-The maintainers' runner executes every step of every job of the three workflows, for `push` and `pull_request`. It runs on their own host, without a container or act.
+The maintainers' runner executes every step of every job of the four workflows, for `push` and `pull_request`. It runs on their own host, without a container or act.
 
 It is started with `--env ACT=true`, which the [QEMU smoke test](qemu-smoke.md) needs, and its manifest records that value.
 
@@ -121,12 +121,15 @@ The event carries the title, body and branch, so `privacy` scans them as GitHub 
 
 GitHub Actions runs two workflows: [`checks.yml`](../../.github/workflows/checks.yml) on every pull request and every push to `main`, [`privacy.yml`](../../.github/workflows/privacy.yml) on every pull request.
 
-A third, [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml), runs on every pull request in the signed local CI only. It asks for a runner label no GitHub-hosted runner has, so GitHub never runs it.
+Two more run on every pull request in the signed local CI only: [`timing.yml`](../../.github/workflows/timing.yml) and [`qemu-smoke.yml`](../../.github/workflows/qemu-smoke.yml).
+
+They ask for a runner label no GitHub-hosted runner has, so GitHub never runs them.
 
 | Job | When | What |
 |---|---|---|
-| `make-check`, three jobs: `scripts`, `kernel` and `media` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. The `media` part also fetches the milan-fpga tree at its pin. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
+| `make-check`, a job for each part but `timing` | each pull request and each push to `main` | each patches a kernel tree (`./build-tdm8-uac2-pb2.sh shim`), clones the flexPTP fork at its pin, then runs its part of `make check`. The last three also fetch the milan-fpga tree at its pin. Together: the version gate, the documentation checks and the suites [marked as in it](offline-tests.md#the-suites) |
 | `privacy` | each pull request | [the privacy scan](#the-privacy-scan) of every commit of the pull request, and of its title and body |
+| `timing` | each pull request, local CI only | [the part `timing`](#the-checks-that-measure-time) of `make check` |
 | `qemu-smoke` | each pull request, local CI only | boots the pinned release card under QEMU with DIAG off and on: [QEMU smoke test](qemu-smoke.md) |
 
 An edit of a pull request's title or body runs the privacy scan again. It has a workflow of its own, so the edit leaves the `make-check` result in place.
@@ -137,29 +140,42 @@ No image is built: a release build takes Buildroot an hour, and [the container](
 
 ### The parts of `make check`
 
-**Level: developer.** A job has 30 minutes. In one job, `make check` had come to 26 minutes, and to more than 30 on a busy host. So it is cut in three.
+**Level: developer.** In one job, `make check` had come to more than its 30 minutes on a busy host. So it is cut in parts.
+
+A job of `make-check` has 45 minutes now, as slow package servers alone have once taken 17. The jobs `timing` and `qemu-smoke` keep their 30.
 
 ```mermaid
 flowchart LR
-    Check[make check] --> Scripts[check-scripts]
-    Check --> Kernel[check-kernel]
-    Check --> Media[check-media]
-    Scripts --> A[Version gate, build and documentation tools, the board scripts' self-test]
-    Kernel --> B[Kernel patches, PHY, packet filters]
-    Media --> C[flexPTP, USB, milan-linux, telemetry, control relay]
+    Check[make check] --> Scripts[scripts: version gate, build and documentation tools]
+    Check --> Board[board: the board scripts' self-test]
+    Check --> Kernel[kernel: kernel patches, PHY, packet filters]
+    Check --> Media[media: flexPTP, USB, telemetry, control relay]
+    Check --> Programs[programs: milan-linux's test programs]
+    Check --> Control[control: its daemons, as a controller and the bridges see them]
+    Check --> Streams[streams: its daemons' streams, the board observer]
+    Check --> Timing[timing: the audio path, against the clock]
 ```
 
-*`make check` runs the three one after the other. CI runs them side by side, each in a fresh clone.*
+*`make check` runs the parts one after the other. CI runs them side by side, each in a fresh clone.*
 
-| Part | Time in one signed run | Its longest checks |
+| Part | Time seen, on GitHub and on our own processors | On GitHub too |
 |---|---|---|
-| `make check-scripts` | 9 min | the board scripts' self-test, 7 min |
-| `make check-kernel` | 9 min | the patch prefixes, 4 min; the PHY's MDIO check, 3 min |
-| `make check-media` | 8 min | the telemetry block, 2 min; the control relay, 2 min |
+| `make check-scripts` | 2 to 3 min | yes |
+| `make check-board` | 7 to 12 min | yes |
+| `make check-kernel` | 10 to 12 min | yes |
+| `make check-media` | 12 to 19 min | yes |
+| `make check-programs` | 6 to 12 min | yes |
+| `make check-control` | 15 to 17 min | yes |
+| `make check-streams` | 5 to 6 min | yes |
+| `make check-timing` | about 18 min | no |
 
-The parts are the functions `part_scripts`, `part_kernel` and `part_media` of [`tools/local-ci.sh`](../../tools/local-ci.sh). They take the same variables as `make check`.
+The parts are the functions `part_scripts`, `part_board` and so on of [`tools/local-ci.sh`](../../tools/local-ci.sh). Each asks only for the variables of `make check` that it reads.
+
+The last four are also targets of milan-linux: `make -C milan-linux check` runs them all. In CI, `streams` adds the board observer's tests and the one AF_XDP check that needs root.
 
 **How to modify.** Put a new check in the function it belongs to, one command a line. Start it with its program, such as `sh` or `python3`, not by its path.
+
+A test of milan-linux goes into its Makefile instead: `check-programs: check-NAME` beside its rule, or a line in the recipe of `check-control` or `check-streams`.
 
 For a new part, add a function and list its name in three places: `PARTS`, the `Makefile`'s `CHECK_PARTS`, and `part:` in `checks.yml`.
 
@@ -169,13 +185,79 @@ It fails if a check is in no part or in two, or is not started by one of those p
 
 Each job runs it before its part, so a part missing from `checks.yml` is reported by the parts left.
 
-**Impact.** A check moved between parts still runs once in every signed run. A part that nears 30 minutes needs a check moved out of it, not a longer limit.
+**Impact.** A check moved between parts still runs once in every signed run. A part that nears 25 minutes needs a check moved out of it, not a longer limit.
+
+### Every test runs, or is named
+
+**Level: developer.** A test that nobody adds to the list never runs in CI. It can stop building, or guard nothing, for months. Three had stopped building.
+
+[`tools/test_every_check_runs.py`](../../tools/test_every_check_runs.py) looks for such tests. It starts from `tools/local-ci.sh` and the workflows, and follows the make targets and scripts they name.
+
+It fails on a check or test target, or on a file with a test's name, that it does not reach. It takes 10 s.
+
+A C test counts as run where a recipe or a script starts its program. To build it is not enough, and a name in a comment does not count.
+
+It does not look for tests in Go or C++, nor for a test whose name does not say so.
+
+**How to modify.** Add your test to a part. If CI cannot run it, name it in `LEFT_OUT` with the reason: a board, a tool that CI does not have.
+
+**Impact.** An entry that CI does run, or that is gone, fails too. So the list says what "CI is green" does not cover.
+
+### The checks that measure time
+
+**Level: developer.** Some checks play audio through the daemons and count each frame. Others look for an event within milliseconds.
+
+They need CPUs that wake up within a fraction of a millisecond.
+
+They measure that first, and refuse a host that is too slow (exit 3). The last line then says REFUSED, with the measurement.
+
+The part also refuses fewer than 8 CPUs, as each test is a dozen threads and programs. On three CPUs they waited for each other, up to 2.8 ms.
+
+The talker sends a packet every 0.125 ms. A few such waits in a row can cost packets, with no fault in the code.
+
+A refused check has not run. It says nothing about the code, and the job is not green.
+
+All these checks are in the part `timing`. A hosted runner is too slow for them, so the part runs in the signed local CI only.
+
+The runner keeps CPUs for it, where nothing else runs. It names them in `TIMING_CPUS`, a list of 8 or more such as `0-7`. Without it, the part runs on any CPU.
+
+**Try it.** `TIMING_CPUS=0-7 make check-timing`.
+
+**How to modify.** Does your check of a daemon fail on a busy host only? Let it ask the host first, and put it into `check-timing`: see [`run-netns-tu.sh`](../../milan-linux/tests/run-netns-tu.sh).
+
+A program with a short limit has a second way: it takes off the time the kernel kept it from a CPU. [`kept_waiting.h`](../../milan-linux/tests/kept_waiting.h) counts it. Such a test runs anywhere.
+
+A check that must act at an exact moment has a third way: it repeats until enough of its tries were on time. See [`acmp-bind-probe.py`](../../milan-linux/tests/acmp-bind-probe.py).
+
+If too few were on time, it says REFUSED and ends with 3. It blames the daemon only for what the daemon did.
+
+Take the time of a frame from the kernel, not from your program: `receive()` in [`peer.py`](../../milan-linux/tests/peer.py) does it.
+
+**What can break.** A host that is on time at first and late afterwards. The check then fails, and prints how late the host was during the run.
+
+Run it again on CPUs of its own, and report both results.
+
+### Checks with AF_XDP sockets
+
+**Level: developer.** An AF_XDP socket locks memory, and Linux counts that for all processes of a user together.
+
+Two such checks at a time can pass the limit, and one fails.
+
+So each starts through [`in-turn.sh`](../../milan-linux/tests/in-turn.sh). It holds one lock for each user of the machine, across jobs and work trees.
+
+**How to modify.** Start a new check of that kind the same way: see [`run-netns-counters.sh`](../../milan-linux/tests/run-netns-counters.sh).
+
+**Impact.** Two jobs wait for each other here, for less than a minute each time. After 15 minutes without a turn the check fails and says so.
 
 ### A skipped check fails
 
-**Level: developer.** On your machine, the board scripts' self-test names a check it cannot run and goes on. In CI (`CI=true`) that is a FAIL: a skip looks like a pass.
+**Level: developer.** Some checks need a tool that your machine may not have. The board scripts' self-test and the image check's tests then name it, and go on.
+
+In CI (`CI=true`) that is a FAIL: a skip looks like a pass.
 
 **How to modify.** In [`selftest.sh`](../../validation/pb2-tsn/selftest.sh), report a check that this machine cannot run with `skip`. Say what is missing.
+
+In [`test_check_image_files.py`](../../tools/test_check_image_files.py), name the tools a test needs with `@needs`.
 
 A tool that a new check needs goes into the "Host packages" step of `checks.yml`.
 
@@ -193,7 +275,7 @@ Such a pull request needs a new signed run at its head, like any other.
 
 ## Replaying `make-check` with act
 
-A hosted runner is a whole VM. Under [act](https://github.com/nektos/act), its three jobs need three container options to see the same machine:
+A hosted runner is a whole VM. Under [act](https://github.com/nektos/act), its jobs need three container options to see the same machine:
 
 ```sh
 act pull_request -j make-check -P ubuntu-24.04=catthehacker/ubuntu:full-latest \

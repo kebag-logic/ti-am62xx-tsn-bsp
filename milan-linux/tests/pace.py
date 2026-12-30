@@ -10,8 +10,8 @@ the credit it can hold, hiCredit / idleSlope = maxInterferenceSize / portTransmi
 pace: no two PDUs of one stream closer than 125 us less it. On a 1 Gb/s link or faster that is at most 9 PDUs of a
 stream in any 1 ms. The regression fixture checks this bound.
 
-milan-mediad streams on the DUT side of a veth pair (run-netns-talker.sh). This stops it (SIGSTOP) for STALL_S,
-STALLS times, so its next wake is that late, with N slots owed, and records the peer side with the kernel's
+milan-mediad streams on the DUT side of a veth pair (run-netns-talker.sh). This stops it (SIGSTOP) for STALL_S or a
+little more, STALLS times, so its next wake is that late, with N slots owed, and records the peer side with the kernel's
 receive time (SO_TIMESTAMPNS). It checks that milan-mediad paces at what the DUT side's link rate gives; that every
 stall shows on the wire; that an AAF stream catches up at the pace, the median of the CATCH_UP gaps after each
 stall 125 us less the pace, to TOLERANCE_NS; that it has at most 9 PDUs (the CRF stream 2) in any 1 ms; and that
@@ -109,6 +109,17 @@ def talker_tid(pid: int):
     return None
 
 
+def wait_stopped(pid: int, tid: int) -> None:
+    """Until the thread has stopped, 1 s at most. A SIGSTOP acts once a thread of the process gets a CPU to take it: on
+    a busy host that can be later than STALL_S, and the SIGCONT then finds it still pending and cancels it."""
+    end = time.monotonic() + 1
+    while time.monotonic() < end:
+        with open(f"/proc/{pid}/task/{tid}/stat") as f:
+            if f.read().rsplit(")", 1)[1].split()[0] == "T":
+                return
+        time.sleep(0.0001)
+
+
 def oncpu_ns(pid: int, tid: int):
     """The thread's time on a CPU so far (/proc/<pid>/task/<tid>/schedstat, its first field), or None."""
     try:
@@ -146,6 +157,8 @@ def main() -> int:
     shares = []
     for _ in range(STALLS):
         os.kill(pid, signal.SIGSTOP)
+        if tid is not None:
+            wait_stopped(pid, tid)
         time.sleep(STALL_S)
         os.kill(pid, signal.SIGCONT)
         if tid is not None:

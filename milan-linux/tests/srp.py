@@ -181,6 +181,7 @@ class Mrp:
 
     def __init__(self, ifname: str, dut_mac: bytes):
         self.sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(peer.ETH_P_ALL))
+        self.sock.setsockopt(socket.SOL_SOCKET, peer.SO_TIMESTAMPNS, 1)
         self.sock.bind((ifname, peer.ETH_P_ALL))
         self.src = self.sock.getsockname()[4]
         self.dut_mac = dut_mac
@@ -193,7 +194,7 @@ class Mrp:
         self.sock.settimeout(0.1)
         while not self.stop:
             try:
-                data, addr = self.sock.recvfrom(2048)
+                t, data, addr = peer.receive(self.sock)
             except socket.timeout:
                 continue
             except OSError as e:
@@ -206,7 +207,7 @@ class Mrp:
             et = struct.unpack(">H", data[12:14])[0]
             if et in (MSRP, MVRP):
                 with self.lock:
-                    self.frames.append((time.monotonic(), et, data[14:]))
+                    self.frames.append((t, et, data[14:]))
 
     def send(self, et: int, pdu: bytes) -> None:
         f = (MSRP_DA if et == MSRP else MVRP_DA) + self.src + struct.pack(">H", et) + pdu

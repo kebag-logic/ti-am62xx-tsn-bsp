@@ -33,7 +33,10 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loops-fallback.sh <build dir>}")
-	exec timeout --kill-after=5s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
+	# a host that wakes threads late fails these checks late: refused here, with its measurement, before any
+	# daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" loops-fallback || exit $?
+	exec sh "$HERE/in-turn.sh" timeout --kill-after=5s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 LIMIT=2.5       # s: a check each second, a tick of 100 ms, a read of the datapath block each 10 ms; and a loaded host
@@ -41,13 +44,17 @@ FIRST=1         # s: a start's first frame, from milan-mediad's start
 TMP=$(mktemp -d)
 DPB=/milan-dp-fallback-$$; MDB=/milan-media-fallback-$$
 CTRLD= P= CAP= T1= T2=
+. "$HERE/host_watch.sh"
 cleanup() {
+	stop_watch
 	kill $P $CAP $CTRLD $T1 $T2 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
+# the host through the run, reported beside a failure
+start_watch loops-fallback
 
 fail=0
 check() { if [ "$2" = 0 ]; then echo "[PASS] $1: $3"; else echo "[FAIL] $1: $3"; fail=1; fi; }
@@ -217,7 +224,7 @@ if [ "$fail" -ne 0 ]; then
 	echo "--- milan-mediad"; cat "$TMP/log"
 	[ ! -f "$TMP/log2" ] || { echo "--- milan-mediad, the new start"; cat "$TMP/log2"; }
 	echo "--- milan-ctrld"; cat "$TMP/ctrld.log"
-	echo "loops-fallback: FAIL"
+	report_watch loops-fallback
 	exit 1
 fi
 echo "loops-fallback: PASS"

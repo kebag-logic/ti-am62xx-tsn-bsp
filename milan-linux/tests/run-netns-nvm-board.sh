@@ -58,6 +58,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-nvm-board.sh <build dir> [write_us] [sync_us] [clusters]}")
+	# BOUND_MS leaves 200 ms after the exit's own deadline, which a host that wakes threads late can take: refused
+	# here, with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" nvm-board || exit $?
 	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-60000}" "${3:-60000}" "${4:-48}"
 fi
 B=$2; WRITE_US=$3; SYNC_US=$4; CLUSTERS=$5; WAIT_S=10; TERM_MS=3000
@@ -72,13 +75,17 @@ TMP=$(mktemp -d)
 DPB=/milan-dp-ns-$$; MDB=/milan-media-ns-$$
 E="$HERE/../config/entity.conf"
 CB=
+. "$HERE/host_watch.sh"
 cleanup() {
+	stop_watch
 	[ -z "$CB" ] || kill -9 "$CB" 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DPB" "/dev/shm$MDB"
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
+# the host through the run, reported beside a failure
+start_watch nvm-board
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -278,7 +285,7 @@ stop_b
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/b*.log; do echo "--- $(basename "$f") ---"; tail -14 "$f"; done
-	echo "nvm-board: FAIL"
+	report_watch nvm-board
 	exit 1
 fi
 echo "nvm-board: PASS"

@@ -126,7 +126,8 @@ while [ "$i" -lt 30 ] && [ "$(fa listener_locked)$(fa listener1_locked)$(fa list
 done
 echo "[INFO] A's inputs locked: $(fa listener_locked)$(fa listener1_locked)$(fa listener2_locked)$(fa listener3_locked) after ${i} s, B's: $(fb listener_locked)$(fb listener1_locked)$(fb listener2_locked)$(fb listener3_locked)"
 # one read of the blocks per snapshot, timed (as run-netns-4x4.sh: separate reads stretched the window)
-snap() { "$B/milan-dp" "$DPA" "$MDA" 2>/dev/null > "$1"; date +%s.%N; }
+# timed by the file, not by date after it: the start of a program can take a second where the machine is busy
+snap() { "$B/milan-dp" "$DPA" "$MDA" 2>/dev/null > "$1"; stat -c %.6Y "$1"; }
 g() { sed -n "s/^$2=//p" "$1"; }
 rows() { for k in 0 1 2 3; do for f in frames_rx seq_mismatch late_timestamp jumps stream_interrupted underruns; do
 	printf '%s ' "$(g "$1" "$(key listener "$k" "$f")")"; done; done; }

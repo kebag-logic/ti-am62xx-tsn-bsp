@@ -231,7 +231,7 @@ The new anchor preserves timing within half a frame, or three frames when return
 | `-P` (`AVB_MEDIAD_PRIO`), `-a` (`AVB_RT_CPU`) | 70, CPU 3 | the talker thread: SCHED_FIFO, on the core the `ethcap` label isolates. The priority is 1 to 99 in plain digits, 0 for none; `+70`, `070` or `70x` is refused, as `avb-irq.sh` refuses it (`tests/fifo-prio.txt`) |
 | `-w NS` | 125 000 | each slot's PDUs are sent this long before the slot's time: one class A interval. The talker wakes then, never sooner, so a wake up to 125 us late still sends them on time (the board's real-time wakes run up to about 60 us late). Their presentation time counts from the time they are sent for, the slot's time less the lead, plus the fixed delay (`-F`) and the PTO. A PDU that leaves more than 50 us after its slot's time counts in `talker_late` |
 | `-F NS` | 125 000 | the fixed delay every PDU's presentation time adds to its PTO (Milan v1.2 5.3.7.6, 0 to 125 us): the time a PDU is sent for is when it is due at the talker's ingress, and it leaves later, by the wake's latency, the slot's build, and the shaper, which spreads a slot's PDUs over most of the class interval at the reserved rate. A Listener takes a PDU up to the PTO plus 126 us before its presentation (IEEE 1722-2016 4.4.4.5, Milan v1.2 4.3.5.2), so one sent no sooner than its time keeps inside that at any fixed delay up to 125 us, and the most a PDU may leave after its time is the PTO plus the fixed delay: 250 us at a PTO of 125 us |
-| `-G NS` | the link's pace | slots are scheduled 125 us - NS apart. At the pacing check, before the kernel's path, each gap is at least that less 20 us, and ten slots span at least nine such spacings less 1 us; the window can delay later slots and slow recovery. So a late wake sends no burst: each stream leaves as its own credit-based shaper would send it (`src/talker.h`). The default NS is a 1522-octet frame's time at the link's rate (`-B`, or the interface's), 12.176 us at 1 Gb/s; 0 turns it off. An AVB bridge polices each class A stream at one PDU per 125 us interval, and the class's own shaper shapes the class, not a stream. The wait sleeps, and spins only its last 20 us, so a NAPI thread sharing the talker's CPU below its priority still runs between a catch-up's slots when the slots leave it time (`src/pace.h`) |
+| `-G NS` | the link's pace | slots are scheduled 125 us - NS apart. At the pacing check, before the kernel's path, each gap is at least that less 20 us, and ten slots span at least nine such spacings less 1 us; the window can delay later slots and slow recovery. So a late wake sends no burst: each stream leaves as its own credit-based shaper would send it (`src/talker.h`). Held once for 50 ms at 1 Gb/s, the talker was back on time after 461 ms with a PTO of 50 ms, and after 17 to 18 ms with one of 2 ms, which skips the older slots. The default NS is a 1522-octet frame's time at the link's rate (`-B`, or the interface's), 12.176 us at 1 Gb/s; 0 turns it off. An AVB bridge polices each class A stream at one PDU per 125 us interval, and the class's own shaper shapes the class, not a stream. The wait sleeps, and spins only its last 20 us, so a NAPI thread sharing the talker's CPU below its priority still runs between a catch-up's slots when the slots leave it time (`src/pace.h`) |
 
 * **gPTP time** is the PHC, which flexptpd steers onto the grandmaster.
   Nothing steers the system clocks (there is no `phc2sys`), so
@@ -583,14 +583,19 @@ A script that records what the simulated host was given prints what the disk did
 - `the disk refused a write` fails the script. The recording ends there, and the line says why and how many samples are missing.
 - A full disk fails the script too: it cuts the logs and counts as well.
 
-Ten scripts that stream at the board's rates check the host first: `run-netns-` followed by `talker`, `4x4`, `roundtrip`, `maps`, `loop`, `listener`, `loopback-map`, `jack-late`, `jack-in` or `jack`.
+Fifteen scripts check the host first. Their names are `run-netns-` and one of these:
+
+- They stream at the board's rates: `talker`, `4x4`, `roundtrip`, `maps`, `loop`, `listener`, `loopback-map`, `jack-late`, `jack-in`, `jack`.
+- They look for an event in time: `counters`, `talker-stop`, `talker-ring`, `loops-fallback`, `tu`.
+
+What they do:
 
 - Before any daemon starts, `tests/host_ready.py` wakes every 125 us for 2 s on the script's own CPUs.
 - If the 99th percentile is over 200 us late, or any wake-up over 5 ms, the script is refused (exit 3) with that measurement. `NETNS_HOST_CHECK=off` runs it anyway.
 - The script then watches the host through its streams, a wake-up every 1 ms.
 - A failed run is a FAIL (exit 1), whatever the host did. The watch is printed below the failures, as context.
 - A locked-memory limit below 64 MiB is reported. `milan-mediad`'s `mlockall` may then fail, and its log says so.
-- `make check` runs these ten last, together. A refusal stops make, so it hides no script that needs no host check.
+- `make check` runs these last, together, and only on 8 CPUs or more. A refusal stops make, so it hides no script that needs no host check.
 
 `run-netns-aecp-mrp-storm.sh` is watched the same way, with no check before it.
 

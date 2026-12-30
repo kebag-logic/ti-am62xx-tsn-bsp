@@ -291,14 +291,17 @@ def main() -> int:
                 f"clock {v.get('clock_source')} {v.get('clock_locked')}, {x0}")
         before = x0
         t = time.monotonic()
-        talker.fault([(crf, "skip", 500)])          # 1 s without CRF PDUs
-        time.sleep(0.7)
-        v, x0 = view(), lock(c, 0)
-        g.check("CRF holdover (0.7 s without it): the clock not locked, STREAM_INPUT 0 still locked, no "
+        talker.fault([(crf, "skip", 500)])          # 1 s without CRF PDUs, of which the clock counts 0.5 s as lost
+        v = view()
+        while v.get("clock_locked") != "0" and time.monotonic() < t + 1.0:
+            time.sleep(0.02)
+            v = view()
+        x0 = lock(c, 0)
+        g.check("CRF holdover (within 1 s without it): the clock not locked, STREAM_INPUT 0 still locked, no "
                 "MEDIA_UNLOCKED: its stream still lands on the board's media clock",
                 v.get("clock_locked") == "0" and x0[:2] == before[:2], f"clock_locked {v.get('clock_locked')}, "
                 f"{before} -> {x0}")
-        time.sleep(0.3 + SETTLE_S)
+        time.sleep(max(0.0, t + 1.0 - time.monotonic()) + SETTLE_S)
         v, x0 = view(), lock(c, 0)
         g.check("the CRF back: followed and locked, STREAM_INPUT 0 locked",
                 (v.get("clock_source"), v.get("clock_locked")) == ("1", "1") and len(x0) == 3

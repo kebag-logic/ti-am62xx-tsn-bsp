@@ -26,7 +26,7 @@ export AVB_DIAGNOSTICS=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-mode.sh <build dir>}")
-	exec timeout --kill-after=5s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
+	exec sh "$HERE/in-turn.sh" timeout --kill-after=5s 120s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

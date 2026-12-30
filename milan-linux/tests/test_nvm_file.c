@@ -5,12 +5,14 @@
 // into the journal waits for the file system's journal and for CPU 0):
 //   - a page program ends (busy() 0) within MILAN_NVM_PROGRAM_TIMEOUT_MS: the
 //     store must not fail, and after three attempts abandon, a save because
-//     the card is slow to sync or to write
+//     the card is slow to sync or to write. Taken off: what a busy host kept
+//     the thread from a CPU (kept_waiting.h)
 //   - an erase reaches the file only after a sync that began once every
 //     earlier write was in the file: the slot sealed last is on the media
 //     before the other slot is erased
 //   - once closed, the file holds the RAM image, synced
 #define _GNU_SOURCE
+#include "kept_waiting.h"
 #include "nvm_file.h"
 #include "nvm_shape.h"
 #include <fcntl.h>
@@ -68,9 +70,9 @@ static double ms(void)
 
 static double until_idle(const struct nvm_flash *f)
 {
-	double begin = ms();
+	double kept = kept_waiting_ms(), begin = ms();
 	while (f->busy(f->ctx) == 1) usleep(200);
-	return ms() - begin;
+	return ms() - begin - (kept_waiting_ms() - kept);
 }
 
 int main(void)

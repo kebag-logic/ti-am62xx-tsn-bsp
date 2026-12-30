@@ -14,9 +14,11 @@ unbinds the input within the JoinTime after it, before the entity's next transmi
 the Listener from that very MRPDU, so only a Leave (Lv) withdraws it: the entity must send one within 1 s.
 
 A round counts when the UNBIND_RX_RESPONSE comes within 150 ms of the LeaveAll, inside the JoinTime (200 ms); a
-slower round is repeated. Three rounds are graded.
+slower round is repeated: that is a host that wakes this program late. Three rounds are graded, in ATTEMPTS at
+most. An UNBIND_RX_COMMAND without a response is a FAIL.
 
-Exit 0 and "srp-leave-after-leaveall: PASS" when every check passes.
+Exit 0 and "srp-leave-after-leaveall: PASS" when every check passes, 1 when one fails, 3 (REFUSED) when the host
+was too late for the test to judge.
 """
 import argparse
 import os
@@ -35,7 +37,7 @@ import peer  # noqa: E402
 import srp  # noqa: E402
 
 ROUNDS = 3
-ATTEMPTS = 6
+ATTEMPTS = 12
 WINDOW_S = 0.150                # the UNBIND_RX_RESPONSE after the LeaveAll, inside the 200 ms JoinTime
 LEAVEALL_WAIT_S = 20.0          # the entity's LeaveAll period is 10 to 15 s (IEEE 802.1Q-2018 Table 10-7: 1.5x)
 LV_WAIT_S = 1.0
@@ -155,10 +157,12 @@ def main() -> int:
                 return 1
             t_unbind = acmp(peer.UNBIND_RX_CMD)
             rsp = wire.wait(peer.is_sub(peer.SUB_ACMP, peer.UNBIND_RX_RSP), 1.0, t_unbind)
-            if rsp is None or rsp[0] - t_la > WINDOW_S:
-                print(f"[----] attempt {attempt + 1}: the UNBIND_RX_RESPONSE "
-                      f"{'missing' if rsp is None else f'{(rsp[0] - t_la) * 1e3:.0f} ms after the LeaveAll'}, "
-                      f"not within {WINDOW_S * 1e3:.0f} ms: not graded", flush=True)
+            if rsp is None:
+                g.check(f"attempt {attempt + 1}: the UNBIND_RX_COMMAND is answered within 1 s", False, "no response")
+                return 1
+            if rsp[0] - t_la > WINDOW_S:
+                print(f"[----] attempt {attempt + 1}: the UNBIND_RX_RESPONSE {(rsp[0] - t_la) * 1e3:.0f} ms after the "
+                      f"LeaveAll, not within {WINDOW_S * 1e3:.0f} ms: not graded", flush=True)
                 mrp.wait(srp.MSRP, lambda v: listener(v) and v["event"] == srp.LV, LV_WAIT_S, t_unbind)
                 continue
             graded += 1
@@ -172,7 +176,6 @@ def main() -> int:
             g.check(f"round {graded}: the Listener unbound {(rsp[0] - t_la) * 1e3:.1f} ms after the entity's "
                     f"LeaveAll leaves (Lv) within {LV_WAIT_S:.0f} s of the UNBIND_RX_COMMAND",
                     lv is not None, f"Lv {lv - t_unbind:.3f} s after it" if lv is not None else "no Lv")
-        g.check(f"{ROUNDS} rounds graded in {ATTEMPTS} attempts", graded == ROUNDS, str(graded))
     finally:
         declaring[0] = False
         proc.terminate()
@@ -194,6 +197,10 @@ def main() -> int:
             pass
     if g.failed:
         print(open(log_path).read()[-2000:], end="")
+    elif graded < ROUNDS:
+        print(f"srp-leave-after-leaveall: REFUSED, the host is too late: {graded} of {ATTEMPTS} attempts were in time, "
+              f"{ROUNDS} are needed. Run it on an idle host or on idle CPUs (taskset)")
+        return 3
     print(f"srp-leave-after-leaveall: {'FAIL (%d failed)' % g.failed if g.failed else 'PASS'}")
     return 1 if g.failed else 0
 

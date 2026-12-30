@@ -18,11 +18,17 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "${1:-}" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker-ring.sh <build dir>}")
-	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
+	# a host that wakes threads late sends PDUs late, and those checks then fail: refused here, with its
+	# measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" talker-ring || exit $?
+	exec sh "$HERE/in-turn.sh" sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+. "$HERE/host_watch.sh"
+trap 'stop_watch; rm -rf "$TMP"' EXIT
+# the host through the run, reported beside a failure
+start_watch talker-ring
 
 DUT=ring$$
 ip link set lo up
@@ -32,4 +38,4 @@ ip link set "$DUT" up
 ip link set veth1 up
 sleep 0.2
 python3 -I "$HERE/talker-ring.py" --dut "$DUT" --peer veth1 --build "$B" --entity "$HERE/../config/entity.conf" \
-	--tmp "$TMP"
+	--tmp "$TMP" || { report_watch talker-ring; exit 1; }

@@ -22,7 +22,7 @@ set -e
 export AVB_DIAGNOSTICS=1
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-loops-refused.sh <build dir>}")
-	exec timeout --kill-after=5s 120s sh "$(dirname "$0")/in-netns.sh" sh "$0" --inside "$B"
+	exec sh "$(dirname "$0")/in-turn.sh" timeout --kill-after=5s 120s sh "$(dirname "$0")/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
 TMP=$(mktemp -d)

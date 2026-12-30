@@ -21,6 +21,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / 'tools/local-ci.sh').read_text()
+# no check: it fetches the milan-fpga tree unless that is there, so each part that needs the tree starts with it
+SETUP = 'sh milan-linux/tools/fetch-milan-fpga.sh --with-submodules'
+# the parts that only the signed local CI runs, each with a workflow of its own: NAME.yml
+LOCAL_ONLY = ['timing']
 # the programs that run checks; the script's own mkdir, mktemp and dirname stay real
 STOOD_IN = ('python3', 'sh', 'bash', 'cc', 'make', 'sudo', 'unshare')
 # Writes its name and arguments as one line. As cc, it also leaves such a program where -o says,
@@ -89,7 +93,7 @@ def faults(text):
         if code != 0 or said or not commands:
             found.append(f'part {part} exits {code} after {len(commands)} checks: {said}')
         apart += commands
-    found += [f'more than once: {c}' for c, n in Counter(apart).items() if n > 1]
+    found += [f'more than once: {c}' for c, n in Counter(apart).items() if n > 1 and c != SETUP]
     found += [f'in the whole only: {c}' for c in Counter(whole) - Counter(apart)]
     found += [f'in a part only: {c}' for c in Counter(apart) - Counter(whole)]
     return found
@@ -112,10 +116,17 @@ class Parts(unittest.TestCase):
     def test_ci_runs_every_part(self):
         workflow = (ROOT / '.github/workflows/checks.yml').read_text()
         listed = re.findall(r'^ +part: \[([a-z, ]+)\]$', workflow, re.M)
-        self.assertEqual([names.split(', ') for names in listed], [parts_of(SCRIPT)])
+        self.assertEqual([names.split(', ') + LOCAL_ONLY for names in listed], [parts_of(SCRIPT)])
         # in this order in the one job: a part missing from the list is then reported by each part left
         self.assertRegex(workflow, r'(?s)run: python3 tools/test_local_ci_parts\.py\n'
                                    r'.*run: make check-\$\{\{ matrix\.part \}\} ')
+
+    def test_a_local_part_has_its_own_workflow(self):
+        for part in LOCAL_ONLY:
+            workflow = (ROOT / f'.github/workflows/{part}.yml').read_text()
+            self.assertRegex(workflow, r'(?m)^  pull_request:$')
+            self.assertRegex(workflow, r'(?m)^    runs-on: \[self-hosted, kl-local-ci-only\]$')
+            self.assertRegex(workflow, rf'(?m)^        run: make check-{part}$')
 
     def test_make_has_a_target_for_every_part(self):
         listed = re.findall(r'^CHECK_PARTS := (.+)$', (ROOT / 'Makefile').read_text(), re.M)

@@ -142,9 +142,10 @@ RESET = 'end 05e1 0300 6'
 WORDS = ('0xffff', '0', '-1', '-2')              # no answer, all zeros, one bit late, one bit early
 READS_AT_PROBE = 2
 READ_ERROR = '-5'
-# single bits: BMCR reset, autonegotiation on, power-down, isolate; the offer at 100; CTRL1000 test modes, role, offer
+# single bits: BMCR reset, autonegotiation on, power-down, isolate; the offer at 100; CTRL1000 test modes, role, offer,
+# and two reserved ones, as the whole word must be the one written
 CHANGES = {0: ('0x8000', '0x1000', '0x0800', '0x0400'), 4: ('0x0100', '0x0400'),
-           9: ('0x8000', '0x4000', '0x2000', '0x1000', '0x0800', '0x0400', '0x0200', '0x0100')}
+           9: ('0x8000', '0x4000', '0x2000', '0x1000', '0x0800', '0x0400', '0x0200', '0x0100', '0x0080', '0x0001')}
 
 
 def extracted(text):
@@ -210,8 +211,10 @@ def two_equal_wrong_reads(exe):
 
 
 def no_two_reads_agree(exe):
-    """CTRL1000 is not written, the probe does not fail, and the attach resets the PHY."""
-    for words in (['0xffff'] * 4, ['0xffff', '0x300', '0xffff', '0x601'], ['0x8300'] * 4, [READ_ERROR] * 4):
+    """CTRL1000 is not written, the probe does not fail, and the attach resets the PHY. The same word twice, with another
+    between, is no agreement."""
+    for words in (['0xffff'] * 4, ['0xffff', '0x300', '0xffff', '0x601'], ['-1', '0x300', '-1', '0x300'],
+                  ['0x1b00', '0x300', '0x1b00', '0x300'], ['0x8300'] * 4, [READ_ERROR] * 4):
         lines = run(exe, *(f'bad={n},{word}' for n, word in enumerate(words, 1)), 'probe', 'attach')
         assert lines == ['reset', 'log not trained', 'probe 0', 'reset', 'attach 0', RESET], (words, lines)
 
@@ -221,6 +224,7 @@ CASES = (good_reads, changed_before_the_attach, one_bad_read_at_probe, one_bad_r
 AGREE = 'gig >= 0 && gig == last &&\n\t\t    !(gig & DP83867_CTRL1000_TEST_MODE)'
 MUTANTS = (
     ('one read is enough', AGREE, 'gig >= 0 && !(gig & DP83867_CTRL1000_TEST_MODE)', one_bad_read_at_probe),
+    ('two equal reads need not be running', '\t\tlast = gig;\n', '\t\tif (!i)\n\t\t\tlast = gig;\n', no_two_reads_agree),
     ('a test mode read twice is written', AGREE, 'gig >= 0 && gig == last', no_two_reads_agree),
     ('bit 15 is no test mode', 'GENMASK(15, 13)', 'GENMASK(14, 13)', no_two_reads_agree),
     ('an error is a value', AGREE, 'gig == last &&\n\t\t    !(gig & 0)', no_two_reads_agree),
@@ -229,6 +233,8 @@ MUTANTS = (
      no_two_reads_agree),
     ('the attach does not look at CTRL1000', ' && gig == dp->boot_ctrl1000 &&', ' &&', one_bad_read_at_the_attach),
     ('the attach looks at the offer only', 'gig == dp->boot_ctrl1000', '(gig & 0x300) == 0x200', another_role_at_the_attach),
+    ('the attach looks at the high byte only', 'gig == dp->boot_ctrl1000', '(gig >> 8) == (dp->boot_ctrl1000 >> 8)',
+     changed_before_the_attach),
     *((f'the attach does not look at CTRL1000 bit {bit}', 'gig == dp->boot_ctrl1000', f'(gig & ~BIT({bit})) == (dp->boot_ctrl1000 & ~BIT({bit}))',
        changed_before_the_attach) for bit in (15, 14, 13, 12, 11, 10, 9, 8)),
     *((f'the attach does not look at {bit}', 'bmcr & (BMCR_RESET | BMCR_PDOWN | BMCR_ISOLATE | BMCR_ANENABLE)',

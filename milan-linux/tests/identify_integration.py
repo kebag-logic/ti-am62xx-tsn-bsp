@@ -69,9 +69,14 @@ def wait(pred, seconds=20):     # a busy host is no fault, and a wait ends as so
 def led_is(**want):
     """The LED's files as wanted, all of them: the worker writes one after the other."""
     return all((led / name).read_text() == value for name, value in want.items())
+def record(value, stamp):
+    return struct.pack("@llHHi", stamp // 1_000_000_000, (stamp // 1000) % 1_000_000, 1, 148, value)
 def event(value):
-    stamp = time.monotonic_ns()
-    os.write(fd, struct.pack("@llHHi", stamp // 1_000_000_000, (stamp // 1000) % 1_000_000, 1, 148, value))
+    os.write(fd, record(value, time.monotonic_ns()))
+def bouncing_press():
+    """A press that bounces twice within 20 ms: in one write, so that a busy host cannot stretch it past the 50 ms."""
+    now = time.monotonic_ns()
+    os.write(fd, b"".join(record(value, now - ago) for value, ago in ((1, 20_000_000), (0, 10_000_000), (1, 0))))
 IDENTIFY_NOTIFICATION, IDENTIFY_MAC, IDENTIFY_CONTROLLER = 0x26, bytes.fromhex("91e0f0010001"), 0x90E0F0FFFE010001
 def identifications(since, until=None):
     """The IDENTIFY_NOTIFICATIONs on the wire from `since`, each checked as la_avdecc reads one."""
@@ -115,7 +120,7 @@ try:
     assert os.sched_getscheduler(tid) == os.SCHED_OTHER
     print("PASS: actual worker CPU 0, SCHED_OTHER", flush=True)
     t = time.monotonic()
-    event(1); time.sleep(.01); event(0); time.sleep(.01); event(1)
+    bouncing_press()
     time.sleep(.3); assert get() == 0, "Identify acts when the button is let go"
     event(0)
     wait(lambda: get() == 255)

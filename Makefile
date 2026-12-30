@@ -198,8 +198,8 @@ release:
 	@test -n "$(LOADERS)" || { echo 'usage: make release LOADERS=DIR SK_LOADERS=DIR' >&2; exit 1; }
 	exec /usr/bin/env -i $(strip $(KL_RELEASE_ENV)) /bin/bash tools/release.sh
 
-# local-ci.sh's parts, each a CI job: check-scripts, check-kernel, check-media. check runs them all
-CHECK_PARTS := scripts kernel media
+# local-ci.sh's parts, each a CI job: check-scripts, check-board and so on. check runs them all
+CHECK_PARTS := scripts board kernel media programs control streams timing
 local_ci = PATCHED_KERNEL=$(PATCHED_KERNEL) FLEXPTP_TREE=$(FLEXPTP_TREE) BR_SRC=$(BR_SRC) tools/local-ci.sh
 check:
 	$(local_ci)

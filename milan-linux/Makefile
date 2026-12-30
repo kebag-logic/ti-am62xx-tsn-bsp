@@ -156,7 +156,7 @@ $(O)/test_cluster_names: tests/test_cluster_names.c src/cluster_names.c src/clus
 
 check-cluster-names: $(O)/test_cluster_names
 	$(O)/test_cluster_names
-check: check-cluster-names
+check-programs: check-cluster-names
 
 # the gPTP judge stands alone: it needs neither the firmware nor the daemons
 $(O)/milan-gptp-watch: src/gptp_watch.c
@@ -188,12 +188,20 @@ check-milan-roundtrip: all
 	tests/run-netns-roundtrip.sh $(O) 10 milan
 
 # Scope diagnostic evidence to the lifetime of the qualification processes.
-check check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
+check check-programs check-control check-streams check-timing check-journal check-process-exit check-wallclock: export AVB_DIAGNOSTICS = 1
 # The plain media threads, a release's own, whatever the caller has set; the runs below with AVB_MEDIA_TELEMETRY=1 have the
 # builds that measure themselves (src/media_tm.h).
-check: export AVB_MEDIA_TELEMETRY = 0
+check check-programs check-control check-streams check-timing: export AVB_MEDIA_TELEMETRY = 0
 
-check: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
+# make check in its four parts, which CI runs side by side (tools/local-ci.sh). A new test goes into one of them:
+# check-programs has the test programs, each by a line "check-programs: check-NAME" beside its rule
+.PHONY: check-programs
+check: check-programs
+	$(MAKE) check-control
+	$(MAKE) check-streams
+	$(MAKE) check-timing
+
+check-programs: all check-playout-sampling check-backpressure check-phyreg check-journal check-config check-identify check-identify2 check-identify-integration $(O)/test_media $(O)/test_gptp $(O)/test_clock $(O)/test_xsk $(O)/test_pace $(O)/test_usb_missed $(O)/test_talker_fifo $(O)/test_cushion $(O)/test_rtc_poll_order $(O)/test_binding_log \
 		$(O)/test_audio_sim $(O)/test_audio_alsa $(O)/rxfail.so $(O)/slowsync.so \
 		$(O)/exitcheck.so $(O)/test_softfab_order $(O)/test_loop_order $(O)/test_loop_order_plant
 	$(O)/test_loop_order
@@ -211,14 +219,21 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	$(O)/test_binding_log
 	$(O)/test_audio_sim
 	$(O)/test_audio_alsa
-	$(O)/test_listener_rx
-	$(O)/test_listener_rx_tm
 	tests/test_loop_mark.sh
-	tests/test_record_bracket.sh
 	python3 -I tests/test_licence.py
+	python3 -I tests/test_jack_counts.py
 	python3 -I tests/test_check_order.py MILAN_FPGA=$(MILAN_FPGA)
+# the daemons on links of their own, each script in a private network namespace: what a controller and the bridges see
+# (check-control), and the streams (check-streams)
+DAEMON_TESTS := all $(O)/rxfail.so $(O)/slowsync.so $(O)/exitcheck.so $(O)/test_softfab_order $(O)/syslogcap.so \
+	$(O)/milan-mediad-fake-start $(O)/playout-pitch-reader
+.PHONY: check-control check-streams daemon-tests
+# only builds what these two and check-timing run: on many CPUs, before those take a few quiet ones
+daemon-tests: $(DAEMON_TESTS)
+check-control: $(DAEMON_TESTS)
 	tests/run-netns.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-aecp.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
+	$(MAKE) check-adp-ready
 # a new entity model beside the previous one's journal: defaults, saved, the old file untouched,
 # and the previous image's milan-ctrld falling back onto what this one leaves
 	tests/run-netns-model-change.sh $(O)/milan-ctrld config/entity.conf $(PREVIOUS)/build/milan-ctrld \
@@ -228,41 +243,59 @@ check: all check-playout-sampling check-backpressure check-phyreg check-journal 
 	tests/run-netns-srp-unbound.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-srp-redeclare.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-maap-reprobe.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
+	rm -rf $(O)/maap-persistence
+	sh tests/in-netns.sh python3 -I tests/maap-persistence.py $(O)/milan-ctrld config/entity.conf $(O)/maap-persistence
 	tests/run-netns-srp-leaveall.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-acmp-bind-probe.sh $(O)/milan-ctrld config/entity.conf
-	tests/run-netns-talker-return.sh $(O) config/entity.conf
 	tests/run-netns-shaper.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-rate-readmit.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
-	tests/run-netns-counters.sh $(O) config/entity.conf
-	tests/run-netns-medialock.sh $(O) config/entity.conf
-	tests/run-netns-rxfail.sh $(O) config/entity.conf
-	tests/run-netns-loops-refused.sh $(O)
-	tests/run-netns-loops-fallback.sh $(O)
-	tests/run-netns-loops-stop.sh $(O)
-	tests/run-netns-media-mode.sh $(O)
-	$(MAKE) check-media-tm-live
-	tests/run-netns-media-tm-listener.sh $(O)
-	tests/run-netns-xsk-fault.sh $(O)
-	tests/run-netns-softfab.sh $(O)/test_softfab_order
-	tests/run-netns-talker-stop.sh $(O)
-	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker-stop.sh $(O)
-	tests/run-netns-talker-ring.sh $(O)
 	tests/run-netns-nvm.sh $(O)
 	tests/run-netns-nvm-slow.sh $(O)
-	tests/run-netns-nvm-board.sh $(O)
 	tests/run-netns-cluster-names.sh $(O)
 	tests/run-netns-acmp-stall.sh $(O)
 	tests/run-netns-maap-stall.sh $(O)
-	tests/run-netns-tu.sh $(O)
-	tests/run-netns-clock.sh $(O)
-	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-clock.sh $(O)
 	tests/run-netns-aecp-storm.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-aecp-mrp-storm.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-inventory.sh $(O)
 	$(MAKE) check-sk
+
+check-streams: $(DAEMON_TESTS)
+	tests/run-netns-talker-return.sh $(O) config/entity.conf
+	tests/run-netns-medialock.sh $(O) config/entity.conf
+	tests/run-netns-rxfail.sh $(O) config/entity.conf
+	tests/run-netns-loops-refused.sh $(O)
+	tests/run-netns-loops-stop.sh $(O)
+	tests/run-netns-media-mode.sh $(O)
+	$(MAKE) check-media-tm-live
+	tests/run-netns-xsk-fault.sh $(O)
+	tests/run-netns-softfab.sh $(O)/test_softfab_order
+
 # last, the scripts the host may refuse (exit 3, tests/host_ready.py), together:
 # a refusal stops make, so it hides no script that needs no host check
 # (tests/test_check_order.py)
+.PHONY: check-timing
+# the listener's threads of check-loop-syscalls with LOOP_STATS: they read back a record of every slow pass, and on a
+# host that wakes threads late the slow passes outnumber the ring (PROF_STATS_RING)
+SLOW_RECORDS := $(O)/test_loop_stats_2 $(O)/test_loop_tm_stats_2
+check-timing daemon-tests: $(SLOW_RECORDS)
+# The scripts of one test are a dozen threads and programs, and each daemon thread has work every 125 us
+check-timing: $(DAEMON_TESTS)
+	python3 -I tests/host_ready.py timing --cpus 8
+	python3 -I tests/host_ready.py slow-records
+	$(O)/test_loop_stats_2
+	$(O)/test_loop_tm_stats_2
+	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
+	tests/test_record_bracket.sh
+	tests/run-netns-nvm-board.sh $(O)
+	tests/run-netns-clock.sh $(O)
+	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-clock.sh $(O)
+	tests/run-netns-media-tm-listener.sh $(O)
+	tests/run-netns-counters.sh $(O) config/entity.conf
+	tests/run-netns-talker-stop.sh $(O)
+	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker-stop.sh $(O)
+	tests/run-netns-talker-ring.sh $(O)
+	tests/run-netns-loops-fallback.sh $(O)
+	tests/run-netns-tu.sh $(O)
 	tests/run-netns-talker.sh $(O)
 	AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1 tests/run-netns-talker.sh $(O)
 	tests/run-netns-4x4.sh $(O)
@@ -330,7 +363,7 @@ $(O)/test_loops: tests/test_loops.c $(LOOPS_SRCS) src/audio_ring.h src/loop.h sr
 	src/loop_prof.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops.c $(LOOPS_SRCS) -lpthread -lrt
-check: check-loops
+check-programs: check-loops
 .PHONY: check-loops
 check-loops: $(O)/test_loops
 	$(O)/test_loops
@@ -339,7 +372,7 @@ check-loops: $(O)/test_loops
 $(O)/test_milan_dp: tests/test_milan_dp.c src/datapath.c src/datapath.h src/media.c src/media.h src/shmblk.c src/shmblk.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_milan_dp.c src/datapath.c src/media.c src/shmblk.c -lpthread
-check: check-milan-dp
+check-programs: check-milan-dp
 .PHONY: check-milan-dp
 check-milan-dp: $(O)/test_milan_dp $(O)/milan-dp
 	sh tests/in-netns.sh $(O)/test_milan_dp $(O)/milan-dp
@@ -348,7 +381,7 @@ check-milan-dp: $(O)/test_milan_dp $(O)/milan-dp
 $(O)/test_media_mode: tests/test_media_mode.c src/media_mode.c src/media_mode.h src/media.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_media_mode.c src/media_mode.c
-check: check-media-mode
+check-programs: check-media-mode
 .PHONY: check-media-mode
 check-media-mode: $(O)/test_media_mode
 	$(O)/test_media_mode
@@ -358,7 +391,7 @@ $(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/
 		src/crc32.c
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c src/crc32.c -lpthread
-check: check-loops-undo
+check-programs: check-loops-undo
 .PHONY: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
 	$(O)/test_loops_undo
@@ -371,14 +404,13 @@ $(O)/milan-mediad-fake-start: $(filter-out $(O)/rtc_poll.o,$(MEDIAD_OBJS)) tests
 		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched,--wrap=talker_start,--wrap=listener_start \
 		-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=sched_setaffinity \
 		-lasound -lpthread -lm -lrt
-check: $(O)/milan-mediad-fake-start
 
 # milan-mediad -Z: the check of the talker's fallback NAPI thread, on a fake netdev family (rtc_poll.c fallback_check)
 $(O)/test_loops_fallback: tests/test_loops_fallback.c tests/fake_netdev.h src/rtc_poll.c src/rtc_poll.h src/loop.h \
 		src/xsk.c src/loop_prof.c src/loop_prof.h src/crc32.c
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_fallback.c src/xsk.c src/loop_prof.c src/crc32.c -lpthread
-check: check-loops-fallback
+check-programs: check-loops-fallback
 .PHONY: check-loops-fallback
 check-loops-fallback: $(O)/test_loops_fallback
 	$(O)/test_loops_fallback
@@ -393,7 +425,7 @@ $(O)/test_prof_log: tests/test_prof_log.c src/rtc_poll.c src/rtc_poll.h src/loop
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_prof_log.c src/xsk.c src/loop_prof.c src/crc32.c -lpthread \
 		-Wl,--wrap=prof_bank_request -Wl,--wrap=clock_nanosleep -Wl,--wrap=prof_file_text -Wl,--wrap=prof_file_line \
 		-Wl,--wrap=getrandom
-check: check-prof-log
+check-programs: check-prof-log
 .PHONY: check-prof-log
 check-prof-log: $(O)/test_prof_log
 	$(O)/test_prof_log
@@ -401,7 +433,7 @@ check-prof-log: $(O)/test_prof_log
 
 # a whole run through that logger, read whole by the gate's reader (../validation/pb2-tsn/margin-gate.py), and refused
 # without its last bank, cut short or without its end line
-check: check-prof-log-run
+check-programs: check-prof-log-run
 .PHONY: check-prof-log-run
 check-prof-log-run: $(O)/test_prof_log
 	$(O)/test_prof_log run $(O)/prof-log-run.log
@@ -411,13 +443,13 @@ check-prof-log-run: $(O)/test_prof_log
 .PHONY: check-loop-prof-asm
 check-loop-prof-asm:
 	tests/loop-prof-asm.sh $(O)/loop-prof-asm
-check: check-loop-prof-asm
+check-programs: check-loop-prof-asm
 
 # the pitch writer's thread takes no signal (alsa_port.c)
 $(O)/test_alsa_pitch: tests/test_alsa_pitch.c src/alsa_port.c src/alsa_port.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_alsa_pitch.c -lasound -lpthread
-check: check-alsa-pitch
+check-programs: check-alsa-pitch
 .PHONY: check-alsa-pitch
 check-alsa-pitch: $(O)/test_alsa_pitch
 	$(O)/test_alsa_pitch
@@ -426,7 +458,7 @@ check-alsa-pitch: $(O)/test_alsa_pitch
 $(O)/test_loop_prof: tests/test_loop_prof.c src/loop_prof.c src/loop_prof.h src/loop_prefetch.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -DPROF_PUBLISH=publish_seen -o $@ tests/test_loop_prof.c src/loop_prof.c -lpthread
-check: check-loop-prof
+check-programs: check-loop-prof
 .PHONY: check-loop-prof
 check-loop-prof: $(O)/test_loop_prof
 	$(O)/test_loop_prof
@@ -447,7 +479,7 @@ $(O)/milan-dp-plain $(O)/milan-dp-sanitized: $(DP_SRCS) src/*.h $(GEN)
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(DP_CHECK_CFLAGS) -o $@ $(DP_SRCS) -lrt
 $(O)/milan-dp-sanitized: DP_CHECK_CFLAGS := -g -fsanitize=address,undefined -fno-sanitize-recover=undefined
-check: check-media-tm
+check-programs: check-media-tm
 .PHONY: check-media-tm
 check-media-tm: $(O)/test_media_tm $(O)/fixture-blocks $(O)/milan-dp-plain $(O)/milan-dp-sanitized
 	$(O)/test_media_tm
@@ -463,7 +495,7 @@ $(O)/test_tm_ring $(O)/test_tm_ring_tsan: tests/test_tm_ring.c $(MEDIA_TM_SRCS) 
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(if $(findstring _tsan,$@),-fsanitize=thread -Wno-tsan) -o $@ tests/test_tm_ring.c \
 		$(filter-out src/media_tm.c,$(MEDIA_TM_SRCS)) -lpthread -lm -lrt
-check: check-tm-ring
+check-programs: check-tm-ring
 .PHONY: check-tm-ring
 check-tm-ring: $(O)/test_tm_ring $(O)/test_tm_ring_tsan
 	$(O)/test_tm_ring
@@ -473,7 +505,7 @@ check-tm-ring: $(O)/test_tm_ring $(O)/test_tm_ring_tsan
 $(O)/test_tm_writer: tests/test_tm_writer.c src/media_tm_thread.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ $<
-check: check-tm-writer
+check-programs: check-tm-writer
 .PHONY: check-tm-writer
 check-tm-writer: $(O)/test_tm_writer
 	$(O)/test_tm_writer
@@ -487,7 +519,7 @@ $(O)/avb-tm-save: $(TM_SAVE_SRCS) src/*.h
 $(O)/test_tm_save: tests/test_tm_save.c $(TM_SAVE_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ $< $(filter-out src/avb_tm_save.c src/tm_save_copy.c src/tm_save_file.c,$(TM_SAVE_SRCS)) -lrt
-check: check-tm-save
+check-programs: check-tm-save
 .PHONY: check-tm-save
 check-tm-save: $(O)/test_tm_save $(O)/avb-tm-save
 	$(O)/test_tm_save
@@ -519,18 +551,16 @@ $(O)/test_loop_tm_1 $(O)/test_loop_tm_2 $(O)/test_loop_tm_stats_1 $(O)/test_loop
 		-ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< $(LOOP_SYSCALLS_SRCS) src/media_tm.c \
 		$(LOOP_SYSCALLS_SRCS_$(lastword $(subst _, ,$@))) $(LOOP_SYSCALLS_LIBS_$(lastword $(subst _, ,$@))) \
 		-lpthread -lm -lrt
-check: check-loop-syscalls
+check-programs: check-loop-syscalls
 .PHONY: check-loop-syscalls
-check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 $(O)/test_loop_stats_2 \
-		$(O)/test_loop_tm_1 $(O)/test_loop_tm_2 $(O)/test_loop_tm_stats_1 $(O)/test_loop_tm_stats_2
+check-loop-syscalls: $(O)/test_loop_syscalls_1 $(O)/test_loop_syscalls_2 $(O)/test_loop_stats_1 \
+		$(O)/test_loop_tm_1 $(O)/test_loop_tm_2 $(O)/test_loop_tm_stats_1
 	$(O)/test_loop_syscalls_1
 	$(O)/test_loop_syscalls_2
 	$(O)/test_loop_stats_1
-	$(O)/test_loop_stats_2
 	$(O)/test_loop_tm_1
 	$(O)/test_loop_tm_2
 	$(O)/test_loop_tm_stats_1
-	$(O)/test_loop_tm_stats_2
 
 # milan-mediad -Z's prefetch in the loops' spin (loop_prefetch.h): which lines for which pass
 $(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.c src/xsk.h src/audio_ring.c \
@@ -538,7 +568,7 @@ $(O)/test_loop_prefetch: tests/test_loop_prefetch.c src/loop_prefetch.h src/xsk.
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_loop_prefetch.c \
 		src/audio_ring.c src/playout.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
-check: check-loop-prefetch
+check-programs: check-loop-prefetch
 .PHONY: check-loop-prefetch
 check-loop-prefetch: $(O)/test_loop_prefetch
 	$(O)/test_loop_prefetch
@@ -599,20 +629,20 @@ $(PREVIOUS)/build/milan-ctrld: $(PREVIOUS)/config/entity.conf
 	$(MAKE) -C $(PREVIOUS) MILAN_FPGA=$(abspath $(MILAN_FPGA)) O=build build/milan-ctrld
 $(PREVIOUS)/build/sk/milan-ctrld: $(PREVIOUS)/config/entity.conf
 	$(MAKE) -C $(PREVIOUS) MILAN_FPGA=$(abspath $(MILAN_FPGA)) CFG=config/sk-am62b O=build/sk build/sk/milan-ctrld
-check: $(PREVIOUS)/build/milan-ctrld
+check-control daemon-tests: $(PREVIOUS)/build/milan-ctrld
 
 # the SK-AM62B-P1's build and its scripts that need no host check; check-sk-jack
 # adds those the host may refuse, last
 .PHONY: check-sk check-sk-host check-sk-jack
 check-sk: $(PREVIOUS)/build/sk/milan-ctrld
 	$(MAKE) CFG=config/sk-am62b O=$(O)/sk all
-	tests/run-netns-jack-retry.sh $(O)/sk
 	tests/run-netns-model-change.sh $(O)/sk/milan-ctrld config/sk-am62b/entity.conf \
 		$(PREVIOUS)/build/sk/milan-ctrld $(PREVIOUS)/config/sk-am62b/entity.conf
 # the SK model's scripts the host may refuse, together as in check: they need the build of check-sk
 check-sk-host:
 	tests/run-netns-loopback-map.sh $(O)/sk sk
 	tests/run-netns-loopback-map.sh $(O)/sk sk-mic
+	tests/run-netns-jack-retry.sh $(O)/sk
 	JAPPEAR=0 tests/run-netns-jack-late.sh $(O)/sk
 	JAPPEAR=20000 tests/run-netns-jack-late.sh $(O)/sk
 	JPPM=150 tests/run-netns-jack-in.sh $(O)/sk
@@ -625,7 +655,7 @@ check-sk-jack: check-sk
 # the ALSA glue (alsa_port.h) on alsa-lib's null PCM, its xruns and suspends
 # injected; and no ALSA call outside it
 .PHONY: check-alsa-port
-check: check-alsa-port
+check-programs: check-alsa-port
 check-alsa-port: $(O)/test_alsa_port
 	$(O)/test_alsa_port
 	tests/check-alsa-glue.sh src
@@ -637,7 +667,7 @@ $(O)/test_alsa_port: tests/test_alsa_port.c src/alsa_port.c src/alsa_port.h
 
 # the microphone tap (jack_in.h) on a fake codec, slot by slot: priming, drift, xruns
 .PHONY: check-jack-in
-check: check-jack-in
+check-programs: check-jack-in
 # milan-mediad's retry of each direction of the jack's codec (jack_retry.h).
 $(O)/test_jack_retry: tests/test_jack_retry.c src/jack_retry.h
 	@mkdir -p $(O)
@@ -646,7 +676,7 @@ $(O)/test_jack_retry: tests/test_jack_retry.c src/jack_retry.h
 check-jack-retry: $(O)/test_jack_retry
 	$(O)/test_jack_retry
 
-check: check-jack-retry
+check-programs: check-jack-retry
 
 check-jack-in: $(O)/test_jack_in
 	$(O)/test_jack_in
@@ -656,7 +686,7 @@ $(O)/test_jack_in: tests/test_jack_in.c src/jack_in.c src/jack_in.h src/asrc.c s
 
 # the stream-port loopback's line (loopback.h), written and read by hand and by two threads
 .PHONY: check-loopback
-check: check-loopback
+check-programs: check-loopback
 check-loopback: $(O)/test_loopback
 	$(O)/test_loopback
 	python3 tests/loopback_map.py --selftest
@@ -666,7 +696,7 @@ $(O)/test_loopback: tests/test_loopback.c src/loopback.c src/loopback.h src/talk
 
 # the headphone jack's rate converter (asrc.h) on a fake codec: its rate, response, delay and errors
 .PHONY: check-asrc
-check: check-asrc
+check-programs: check-asrc
 check-asrc: $(O)/test_asrc
 	$(O)/test_asrc
 $(O)/test_asrc: tests/test_asrc.c src/asrc.c src/asrc.h src/audio_src.h
@@ -690,10 +720,10 @@ $(O)/test_audio_sim_pitch_tsan: $(SIM_PITCH) src/audio_src.h src/gptp_time.h
 .PHONY: check-audio-sim-pitch check-audio-sim-pitch-race
 check-audio-sim-pitch: $(O)/test_audio_sim_pitch
 	$(O)/test_audio_sim_pitch
-check: check-audio-sim-pitch check-audio-sim-pitch-race
+check-programs: check-audio-sim-pitch check-audio-sim-pitch-race
 
 # the gadget's pitch controls on alsa-lib's null PCM, their writes replaced by slow ones (the test's own)
-$(O)/test_audio_alsa: tests/test_audio_alsa.c tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
+$(O)/test_audio_alsa: tests/test_audio_alsa.c tests/kept_waiting.h tests/syscall_trap.h src/audio_alsa.c src/alsa_port.c src/alsa_port.h src/audio_src.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_audio_alsa.c src/audio_alsa.c src/alsa_port.c -Wl,--wrap=snd_pcm_state,--wrap=snd_pcm_prepare -lasound -lpthread
 
@@ -707,7 +737,7 @@ LISTENER_LOCK_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/
 $(O)/test_listener_lock: tests/test_listener_lock.c src/listener.c $(LISTENER_LOCK_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_lock.c $(LISTENER_LOCK_SRCS) -lm -lpthread -lrt
-check: check-listener-lock
+check-programs: check-listener-lock
 .PHONY: check-listener-lock
 check-listener-lock: $(O)/test_listener_lock
 	$(O)/test_listener_lock
@@ -724,14 +754,14 @@ $(O)/exitcheck.so: tests/exitcheck.c
 $(O)/syslogcap.so: tests/syslogcap.c
 	@mkdir -p $(O)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $<
-check: $(O)/syslogcap.so
+check-programs: $(O)/syslogcap.so
 
 # adjtimex refused (EPERM): the boot summary's wall clock state unknown (tests/run-netns-wallclock.sh)
 $(O)/adjtimex_fail.so: tests/adjtimex_fail.c
 	@mkdir -p $(O)
 	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -shared -fPIC -o $@ $<
 .PHONY: check-wallclock
-check: check-wallclock
+check-programs: check-wallclock
 check-wallclock: $(O)/milan-ctrld $(O)/adjtimex_fail.so
 	tests/run-netns-wallclock.sh $(O)/milan-ctrld $(O)/adjtimex_fail.so config/entity.conf
 
@@ -767,7 +797,7 @@ $(O)/test_media: tests/test_media.c src/aaf.c src/crf.c src/servo.c src/media.c 
 $(O)/test_aaf_decode: tests/test_aaf_decode.c src/aaf.c src/aaf.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_aaf_decode.c src/aaf.c
-check: check-aaf-decode check-aaf-decode-arm64
+check-programs: check-aaf-decode check-aaf-decode-arm64 check-aaf-decode-mutants
 .PHONY: check-aaf-decode check-aaf-decode-arm64 check-aaf-decode-mutants
 check-aaf-decode: $(O)/test_aaf_decode
 	$(O)/test_aaf_decode
@@ -781,7 +811,7 @@ check-aaf-decode-mutants:
 LISTENER_RX_SRCS := src/aaf.c src/playout.c src/servo.c src/media_clock.c src/datapath.c src/media.c src/shmblk.c \
 	src/crf_rx.c src/crf.c src/rxsock.c src/xsk.c src/gptp_time.c src/loopback.c src/loop_prof.c
 # also as it is with the media telemetry (_tm): the same PDUs, the same frames to the USB host
-check: $(O)/test_listener_rx $(O)/test_listener_rx_tm
+check-programs: check-listener-rx
 $(O)/test_listener_rx $(O)/test_listener_rx_tm: tests/test_listener_rx.c src/listener.c src/media_tm.c \
 		$(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
@@ -798,7 +828,7 @@ $(LISTENER_SAME): tests/test_listener_same.c src/listener.c src/media_tm.c $(LIS
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) $(if $(findstring _tm,$(notdir $@)),-DMEDIA_TM=1 src/media_tm.c) -o $@ tests/test_listener_same.c \
 		$(filter-out src/xsk.c src/rxsock.c,$(LISTENER_RX_SRCS)) -lm -lpthread -lrt
-check: check-listener-same
+check-programs: check-listener-same
 .PHONY: check-listener-same
 check-listener-same: $(LISTENER_SAME)
 	tests/run-listener-same.sh $(O)
@@ -807,7 +837,7 @@ check-listener-same: $(LISTENER_SAME)
 $(O)/test_listener_tm: tests/test_listener_tm.c src/listener.c src/media_tm.c $(LISTENER_RX_SRCS) src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_listener_tm.c src/media_tm.c $(LISTENER_RX_SRCS) -lm -lpthread -lrt
-check: check-listener-tm
+check-programs: check-listener-tm
 .PHONY: check-listener-tm
 check-listener-tm: $(O)/test_listener_tm
 	$(O)/test_listener_tm
@@ -895,7 +925,7 @@ $(O)/test_binding_burst: tests/test_binding_burst.c src/binding_log.c src/bindin
 check-binding-burst: $(O)/test_binding_burst
 	@d=$$(mktemp -d) || exit 1; $(O)/test_binding_burst "$$d/bindings"
 
-check: check-binding-burst
+check-programs: check-binding-burst
 
 $(O)/test_talker_recovery: tests/test_talker_recovery.c src/talker.c src/talker.h src/gptp_time.h src/gptp_shm.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
 	@mkdir -p $(O)
@@ -918,7 +948,7 @@ check-talker-step: $(TALKER_STEP)
 	$(O)/test_talker_step_tm
 	$(O)/test_talker_step_busy_tm
 
-check: check-talker-step
+check-programs: check-talker-step
 
 # which cluster each tap takes on both models, with and without the loopback (talker.c cluster_source)
 $(O)/test_talker_taps: tests/test_talker_taps.c src/talker.c src/talker.h $(addprefix src/,aaf.c crf.c pace.c servo.c talker_fifo.c media_clock.c media.c datapath.c shmblk.c gptp_time.c gptp_shm.c xsk.c loop_prof.c audio_ring.c)
@@ -929,7 +959,7 @@ $(O)/test_talker_taps: tests/test_talker_taps.c src/talker.c src/talker.h $(addp
 check-talker-taps: $(O)/test_talker_taps
 	$(O)/test_talker_taps
 
-check: check-talker-taps
+check-programs: check-talker-taps
 
 # a held talker sends no stream, its outputs stopped within DP_SLOTS slots or at once with no snapshot, and sends
 # again once released (talker.c streams_of, run, talker_hold)
@@ -941,7 +971,7 @@ $(O)/test_talker_hold: tests/test_talker_hold.c src/talker.c src/talker.h $(addp
 check-talker-hold: $(O)/test_talker_hold
 	$(O)/test_talker_hold
 
-check: check-talker-hold
+check-programs: check-talker-hold
 
 # a default map's USB run, and the default maps milan-ctrld refuses (default_run.h)
 $(O)/test_default_run: tests/test_default_run.c src/default_run.h
@@ -952,10 +982,10 @@ $(O)/test_default_run: tests/test_default_run.c src/default_run.h
 check-default-run: $(O)/test_default_run
 	$(O)/test_default_run
 
-check: check-default-run
+check-programs: check-default-run
 
-check: check-talker-recovery
-check: check-crf-handoff
+check-programs: check-talker-recovery
+check-programs: check-crf-handoff
 .PHONY: check-crf-handoff
 check-crf-handoff: $(O)/test_crf_handoff
 	$(O)/test_crf_handoff
@@ -964,7 +994,7 @@ $(O)/test_crf_handoff: tests/test_crf_handoff.c src/crf_rx.c src/crf.c src/aaf.c
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_crf_handoff.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c -lm -lpthread -lrt
 
 # Shared receive queues must preserve the samples of unchanged bindings.
-check: check-listener-isolation
+check-programs: check-listener-isolation
 .PHONY: check-listener-isolation
 check-listener-isolation: $(O)/test_listener_isolation
 	$(O)/test_listener_isolation
@@ -974,7 +1004,7 @@ $(O)/test_listener_isolation: tests/test_listener_isolation.c src/listener.c $(L
 $(O)/test_softfab_backpressure: tests/test_softfab_backpressure.c $(O)/softfab.o $(O)/usb_control.o $(O)/gptp_shm.o $(O)/fw/mbx_model.o $(O)/fw/mbx.o $(O)/fw/adp.o
 	$(CC) $(OWN_CFLAGS) -o $@ $^ -lpthread -lrt
 
-check: check-usb-absent
+check-programs: check-usb-absent
 .PHONY: check-usb-absent
 check-usb-absent: $(O)/test_usb_absent $(O)/test_usb_refresh $(O)/test_usb_fds
 	$(O)/test_usb_absent
@@ -993,17 +1023,17 @@ $(O)/test_usb_fds: tests/test_usb_fds.c $(O)/softfab.o $(O)/usb_control.o $(O)/g
 # anything after it, the file only ever holds a state the flash held, the
 # exit's drain keeps its budget, and the writer's failures are told on the
 # caller's thread only (src/nvm_file.h)
-check: check-nvm-file
+check-programs: check-nvm-file
 .PHONY: check-nvm-file
 check-nvm-file: $(O)/test_nvm_file $(O)/test_nvm_file_order $(O)/test_nvm_file_report $(O)/test_nvm_file_reopen
 	$(O)/test_nvm_file
 	$(O)/test_nvm_file_order
 	$(O)/test_nvm_file_report
 	$(O)/test_nvm_file_reopen
-$(O)/test_nvm_file: tests/test_nvm_file.c $(O)/nvm_file.o
-	$(CC) $(OWN_CFLAGS) -o $@ $^ -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
-$(O)/test_nvm_file_order: tests/test_nvm_file_order.c $(O)/nvm_file.o
-	$(CC) $(OWN_CFLAGS) -o $@ $^ -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
+$(O)/test_nvm_file: tests/test_nvm_file.c $(O)/nvm_file.o tests/kept_waiting.h
+	$(CC) $(OWN_CFLAGS) -o $@ $(filter-out %.h,$^) -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
+$(O)/test_nvm_file_order: tests/test_nvm_file_order.c $(O)/nvm_file.o tests/kept_waiting.h
+	$(CC) $(OWN_CFLAGS) -o $@ $(filter-out %.h,$^) -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
 $(O)/test_nvm_file_report: tests/test_nvm_file_report.c $(O)/nvm_file.o
 	$(CC) $(OWN_CFLAGS) -o $@ $^ -Wl,--wrap=pwrite,--wrap=fdatasync -lpthread
 $(O)/test_nvm_file_reopen: tests/test_nvm_file_reopen.c $(O)/nvm_file.o
@@ -1019,7 +1049,7 @@ $(O)/test_playout_copy_%: tests/test_playout_copy.c src/playout.c src/playout_st
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -DCOPY=$* -o $@ tests/test_playout_copy.c src/media.c src/media_clock.c src/shmblk.c src/servo.c \
 		$(if $(filter 1,$*),src/loop_prof.c) -lpthread -lm
-check: check-playout-copy
+check-programs: check-playout-copy
 .PHONY: check-playout-copy
 check-playout-copy: $(O)/test_playout_copy_1 $(O)/test_playout_copy_2
 	$(O)/test_playout_copy_1
@@ -1034,7 +1064,7 @@ check-playout-sampling: $(O)/test_playout_sampling
 # the playout takes no frame of a PDU the listener's 125 us drain still holds:
 # on-time PDUs at every phase of its wake, and the playout's (playout_drained)
 .PHONY: check-playout-drain
-check: check-playout-drain
+check-programs: check-playout-drain
 $(O)/test_playout_drain: tests/test_playout_drain.c src/playout.c src/media.c src/media_clock.c src/shmblk.c src/servo.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_drain.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
@@ -1042,7 +1072,7 @@ check-playout-drain: $(O)/test_playout_drain
 	$(O)/test_playout_drain
 
 .PHONY: check-media-diag
-check: check-media-diag
+check-programs: check-media-diag
 check-media-diag: $(O)/test_media_diag $(O)/test_playout_diag
 	$(O)/test_media_diag
 	$(O)/test_playout_diag
@@ -1055,13 +1085,13 @@ $(O)/test_playout_diag: tests/test_playout_diag.c src/playout.c src/*.h
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_diag.c src/media.c src/shmblk.c src/media_clock.c src/gptp_time.c src/servo.c -pthread -lm -lrt
 
 .PHONY: check-process-exit
-check: check-process-exit
+check-programs: check-process-exit
 check-process-exit:
 	python3 tests/test_process_exit.py
 
 # the daemons' command lines milan-bridge.sh builds
 .PHONY: check-bridge-args
-check: check-bridge-args
+check-programs: check-bridge-args
 check-bridge-args: $(O)/milan-mediad
 	tests/run-bridge-args.sh
 	tests/run-bridge-log-full.sh $(O)
@@ -1073,7 +1103,7 @@ $(O)/test_aecp_snapshot: tests/test_aecp_snapshot.c $(filter-out $(O)/milan_ctrl
 check-aecp-snapshot: $(O)/test_aecp_snapshot
 	$(O)/test_aecp_snapshot
 
-check: check-aecp-snapshot
+check-programs: check-aecp-snapshot
 .PHONY: check-aecp-snapshot
 
 # the AECP core's waits against a last time weeks ago (patches/milan-fpga/0029): the core alone, on the test's clock
@@ -1083,7 +1113,7 @@ $(O)/test_aecp_notice_clock: tests/test_aecp_notice_clock.c $(IDENTIFY_TEST_FW)
 check-aecp-notice-clock: $(O)/test_aecp_notice_clock
 	$(O)/test_aecp_notice_clock
 
-check: check-aecp-notice-clock
+check-programs: check-aecp-notice-clock
 .PHONY: check-aecp-notice-clock
 
 # a withdrawn Talker's hold-off before a changed destination (patches/milan-fpga/0009 and 0025): its value and the
@@ -1100,7 +1130,7 @@ $(CTRL)/srp/srp_mbx.c $(CTRL)/srp/srp_mbx.h $(CTRL)/loop/ctrl_loop.h $(CTRL)/hos
 check-srp-holdoff: $(O)/test_srp_holdoff
 	$(O)/test_srp_holdoff
 
-check: check-srp-holdoff
+check-programs: check-srp-holdoff
 .PHONY: check-srp-holdoff
 
 # GPTP_GM_CHANGED through the real gPTP status reader (softfab.c poll_gptp)
@@ -1110,7 +1140,7 @@ $(O)/test_gm_changed: tests/test_gm_changed.c $(filter-out $(O)/milan_ctrld.o,$(
 check-gm-changed: $(O)/test_gm_changed
 	$(O)/test_gm_changed
 
-check: check-gm-changed
+check-programs: check-gm-changed
 .PHONY: check-gm-changed
 
 # without SRP: an ENTITY_AVAILABLE at the edge of valid_time, and a binding changed in the same pass
@@ -1120,7 +1150,7 @@ $(O)/test_talker_watch: tests/test_talker_watch.c src/milan_ctrld.c $(filter-out
 check-talker-watch: $(O)/test_talker_watch
 	$(O)/test_talker_watch
 
-check: check-talker-watch
+check-programs: check-talker-watch
 .PHONY: check-talker-watch
 
 # the link rate read again: at the mailbox clock's wrap, and after a loss that was over before a look
@@ -1130,11 +1160,11 @@ $(O)/test_link_rate: tests/test_link_rate.c src/milan_ctrld.c $(filter-out $(O)/
 check-link-rate: $(O)/test_link_rate
 	$(O)/test_link_rate
 
-check: check-link-rate
+check-programs: check-link-rate
 .PHONY: check-link-rate
 
 # Expiry must revalidate a binding changed during the receive wait.
-check: check-crf-unbind
+check-programs: check-crf-unbind
 .PHONY: check-crf-unbind
 check-crf-unbind: $(O)/test_crf_unbind
 	$(O)/test_crf_unbind
@@ -1143,7 +1173,7 @@ $(O)/test_crf_unbind: tests/test_crf_unbind.c src/crf_rx.c src/crf.c src/aaf.c s
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_crf_unbind.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c -lm -lpthread -lrt
 
 .PHONY: check-clock-snapshot
-check: check-clock-snapshot
+check-programs: check-clock-snapshot
 check-clock-snapshot: $(O)/test_clock_snapshot
 	$(O)/test_clock_snapshot
 $(O)/test_clock_snapshot: tests/test_clock_snapshot.c src/milan_mediad.c src/listener.c src/media_clock.c src/shmblk.c src/datapath.c src/*.h
@@ -1151,7 +1181,7 @@ $(O)/test_clock_snapshot: tests/test_clock_snapshot.c src/milan_mediad.c src/lis
 	$(CC) $(OWN_CFLAGS) -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ tests/test_clock_snapshot.c src/media_clock.c src/shmblk.c src/datapath.c -lm -pthread -lrt
 
 .PHONY: check-crf-bind-setup
-check: check-crf-bind-setup
+check-programs: check-crf-bind-setup
 check-crf-bind-setup: $(O)/test_crf_bind_setup
 	sh tests/in-netns.sh sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(abspath $(O))/test_crf_bind_setup
 $(O)/test_crf_bind_setup: tests/test_crf_bind_setup.c src/crf_rx.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c src/*.h
@@ -1159,7 +1189,7 @@ $(O)/test_crf_bind_setup: tests/test_crf_bind_setup.c src/crf_rx.c src/crf.c src
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_crf_bind_setup.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/rxsock.c -lm -lpthread -lrt
 
 # Fixture replacement must preserve any inode still mapped by a daemon.
-check: check-fake-media
+check-programs: check-fake-media
 .PHONY: check-fake-media
 check-fake-media:
 	python3 tests/test_fake_media.py
@@ -1172,7 +1202,7 @@ $(O)/test_playout_backoff: tests/test_playout_backoff.c src/playout.c src/audio_
 check-playout-backoff: $(O)/test_playout_backoff
 	$(O)/test_playout_backoff
 
-check: check-playout-backoff
+check-programs: check-playout-backoff
 
 # A sinkless playout is not placed and refuses writes until its sink is attached.
 $(O)/test_playout_attach: tests/test_playout_attach.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
@@ -1182,7 +1212,7 @@ $(O)/test_playout_attach: tests/test_playout_attach.c src/playout.c src/audio_si
 check-playout-attach: $(O)/test_playout_attach
 	$(O)/test_playout_attach
 
-check: check-playout-attach
+check-programs: check-playout-attach
 
 # The same handover on real threads under ThreadSanitizer: no input write may
 # overlap the writer's clear of the ring at the first placement. Skipped where
@@ -1231,7 +1261,7 @@ check-loop-prof-race:
 	@echo "check-loop-prof-race: SKIP, $(CC) has no ThreadSanitizer"
 endif
 
-check: check-playout-attach-race check-jack-in-loss-race check-loop-prof-race
+check-programs: check-playout-attach-race check-jack-in-loss-race check-loop-prof-race
 
 # The retry after a failure on a virtual clock: the gap on the host's own
 # timeline, the failure clock, the demand's stops, and the calls of each tick
@@ -1340,6 +1370,7 @@ endif
 # Each mutant of src/playout.c in tests/playout-mutants.sh must fail its test
 # with its own evidence; the runner first shows it counts its own bad mutants
 # (one that does not build, crashes, fails elsewhere or survives) as failed
+check-programs: check-playout-mutants
 check-playout-mutants:
 	tests/playout-mutants.sh --self-test
 	tests/playout-mutants.sh
@@ -1350,8 +1381,8 @@ check-playout-mutants:
 check-playout-asm:
 	tests/playout-asm.sh $(O)/playout-asm
 
-check: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
-check: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
+check-programs: check-playout-retry check-playout-gate check-playout-stress check-playout-gate-race check-playout-asm
+check-programs: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
 $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
@@ -1361,17 +1392,21 @@ $(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_
 check-playout-latency: $(O)/test_playout_latency
 	$(O)/test_playout_latency
 
-check: check-playout-latency
+check-programs: check-playout-latency
 
 .PHONY: check-playout-pitch
-check: check-playout-pitch
-check-playout-pitch:
-	python3 tests/test_playout_pitch.py
+check-programs: check-playout-pitch
+check-playout-pitch: $(O)/playout-pitch-reader
+	python3 tests/test_playout_pitch.py $<
+# one process that reads the playout's pitch for a whole window (tests/playout-pitch.py)
+$(O)/playout-pitch-reader: tests/playout_pitch_reader.c src/media.c src/shmblk.c src/media.h src/shmblk.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $(filter %.c,$^) -lrt
 
 # milan-mediad -P against the spellings avb-irq.sh takes for AVB_MEDIAD_PRIO
 # (validation/pb2-tsn/test-irq-napi.sh reads the same table).
 .PHONY: check-fifo-prio
-check: check-fifo-prio
+check-programs: check-fifo-prio
 check-fifo-prio: $(O)/test_fifo_prio
 	$(O)/test_fifo_prio tests/fifo-prio.txt
 
@@ -1381,7 +1416,7 @@ $(O)/test_fifo_prio: tests/test_fifo_prio.c src/milan_mediad.c src/*.h
 
 # Loaded-failure regressions exercise the production receive and publication paths.
 .PHONY: check-load3967
-check: check-load3967
+check-programs: check-load3967
 check-load3967: check-receive-trace $(O)/test_crf_stop_start $(O)/test_link_poll $(O)/test_report_names $(O)/test_trace_ring check-trace-stop
 	sh tests/in-netns.sh sh -c 'ip link set lo up; ip link add veth0 type veth peer name veth1; ip link set veth0 up; ip link set veth1 up; "$$1"' _ $(O)/test_crf_stop_start
 	$(O)/test_link_poll
@@ -1420,16 +1455,17 @@ check-trace-stop: $(O)/test_trace_stop
 $(O)/test_trace_stop: tests/test_trace_stop.c src/media.c src/shmblk.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ $< src/media.c src/shmblk.c -lpthread -lrt
-check: check-maap-store
+check-programs: check-maap-store
 .PHONY: check-maap-store
 check-maap-store: $(O)/test_maap_store
 	$(O)/test_maap_store
-$(O)/test_maap_store: tests/test_maap_store.c src/maap_store.c src/binding_log.c src/crc32.c | $(O)
+$(O)/test_maap_store: tests/test_maap_store.c src/maap_store.c src/binding_log.c src/crc32.c
+	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ $^ -lpthread
 
 # Verify the actual worker entry points, including inherited FIFO scheduling.
 .PHONY: check-worker-scheduling
-check: check-worker-scheduling
+check-programs: check-worker-scheduling
 check-worker-scheduling: $(O)/test_worker_scheduling_1 $(O)/test_worker_scheduling_2 $(O)/test_worker_scheduling_3 \
 	$(O)/test_worker_scheduling_4
 	$(O)/test_worker_scheduling_1
@@ -1444,7 +1480,7 @@ $(O)/test_worker_scheduling_%: tests/test_worker_scheduling.c src/media.c src/cr
 
 .PHONY: check-adp-ready
 .PHONY: check-ethernet-adp
-check: check-ethernet-adp
+check-programs: check-ethernet-adp
 check-ethernet-adp: $(O)/test_ethernet_adp
 	$(O)/test_ethernet_adp
 
@@ -1454,7 +1490,7 @@ $(O)/test_ethernet_adp: tests/test_ethernet_adp.c src/milan_ctrld.c $(O)/fw/adp.
 # the ENTITY_AVAILABLEs a far side sees when it passes frames seconds after
 # the local carrier returns, and after one ENTITY_DISCOVER (Milan v1.2 5.6.3.5.3, 5.6.3.5.4)
 .PHONY: check-adp-link-return
-check: check-adp-link-return
+check-programs: check-adp-link-return
 check-adp-link-return: $(O)/test_adp_link_return
 	$(O)/test_adp_link_return
 
@@ -1473,4 +1509,4 @@ $(O)/test_talker_licence: tests/test_talker_licence.c src/talker.c src/talker.h 
 check-talker-licence: $(O)/test_talker_licence
 	$(O)/test_talker_licence
 
-check: check-talker-licence
+check-programs: check-talker-licence

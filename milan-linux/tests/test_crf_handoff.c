@@ -82,9 +82,12 @@ static struct milan_media_crf exercise(bool shared)
         else assert(send(pair[0],frame,n,0)==(ssize_t)n);
         usleep(2000);
     }
-    usleep(120000);
+    // the report comes every 100 ms, on a busy host later
     struct milan_media_crf r={0};
-    crf_rx_report(&x,&r);
+    for (unsigned i=0; r.pdus<80 && i<5000; i++) {
+        usleep(1000);
+        crf_rx_report(&x,&r);
+    }
     assert(r.pdus==80 && r.unsupported_format==1 && r.media_restarts==1);
     assert(r.timestamp_uncertain==1 && r.seq_mismatch==2);
     struct media_diag_value diag=media_diag_read(4,MEDIA_RX_SEQ_GAP);

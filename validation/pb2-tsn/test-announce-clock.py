@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Replay consecutive ingress stamps around a PHC step in the Linux RX path."""
+"""Replay consecutive ingress stamps around a PHC step in the Linux RX path.
+
+Usage: test-announce-clock.py FLEXPTP: the fork's source with this tree's patches.
+"""
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-s = Path(sys.argv[1]).read_text()
+root = Path(sys.argv[1])
+s = (root/"src/flexptp/port/example_netstack_drivers/nsd_linux.c").read_text()
 a = s.index("static void receive_messages(")
 code = s[a:s.index("\n}", a)+2]
 pre = r"""
@@ -16,14 +20,20 @@ pre = r"""
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
+#include <stdatomic.h>
+#include "clock_steps.h"
 #define FRAME_BUF_SIZE 256
 #define CTRL_BUF_SIZE 128
 #define NS_PER_SEC 1000000000LL
 #define PTP_MT_Announce 11
 #define TP 1
+#define LINUX_STAMP_TO_DRIVER_NS 100000000LL
 #define CLILOG(...)
 static int frame, have=1;
 static int64_t mono, real, phc, arrived;
+static _Atomic int64_t last_step_ns=INT64_MIN;
+static uint32_t clock_steps, told;
+uint32_t ptp_clock_steps(void){return clock_steps;}
 static int64_t clock_ns(clockid_t c){return c==CLOCK_REALTIME?real:mono;}
 static bool find_sw_timestamp(struct msghdr*h,int64_t*t){*t=real-1000000;return have;}
 static bool find_timestamp(struct msghdr*h,struct timespec*t){
@@ -36,22 +46,28 @@ static ssize_t fake_recv(int fd,struct msghdr*h,int flags){
     *(uint8_t*)h->msg_iov[0].iov_base=frame;frame=-1;return 34;
 }
 #define recvmsg fake_recv
-static void ptp_receive_enqueue(void*b,uint32_t l,uint32_t s,uint32_t n,int tp){arrived=s*NS_PER_SEC+n;}
+static void ptp_receive_enqueue_steps(const void*b,uint32_t l,uint32_t s,uint32_t n,int tp,uint32_t steps){
+    arrived=s*NS_PER_SEC+n;told=steps;
+}
 """
 post = r"""
 int main(void){
     mono=8*NS_PER_SEC;real=100*NS_PER_SEC;phc=200*NS_PER_SEC;
-    frame=11;receive_messages(1,false);int64_t first=arrived;
+    frame=11;receive_messages(1,false);int64_t first=arrived;assert(first==mono-1000000);
     mono+=NS_PER_SEC;real+=4*NS_PER_SEC;phc+=1000*NS_PER_SEC;
     frame=11;receive_messages(1,false);assert(arrived-first==NS_PER_SEC);
     frame=0;receive_messages(1,true);assert(arrived==phc);
     mono+=3*NS_PER_SEC;real+=3*NS_PER_SEC;
     frame=11;receive_messages(1,false);assert(arrived-first==4*NS_PER_SEC);
     have=0;frame=11;receive_messages(1,false);assert(arrived==mono);
+    /* a stamp read within 100 ms of a step may be of before it, one read later is not */
+    clock_steps=2;last_step_ns=mono-LINUX_STAMP_TO_DRIVER_NS+1;
+    frame=0;receive_messages(1,true);assert(told==ptp_clock_steps_unknown(2));
+    mono++;frame=0;receive_messages(1,true);assert(told==2);
 }
 """
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/"receipt"
-    subprocess.run(["cc","-x","c","-","-o",p],input=pre+code+post,text=True,check=True)
+    subprocess.run(["cc","-I",str(root/"src/flexptp"),"-x","c","-","-o",p],input=pre+code+post,text=True,check=True)
     subprocess.run([p],check=True)
-print("PASS consecutive Announce across steps, genuine timeout, event PHC and absent ancillary stamp")
+print("PASS consecutive Announce across steps, genuine timeout, event PHC, absent ancillary stamp and a stamp near a step")

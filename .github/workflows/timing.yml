@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# The checks that need CPUs which wake up in time (docs/developer/ci.md#the-parts-of-make-check), in the signed
+# local CI only. On a machine without such CPUs they refuse to run, and a hosted runner is one: so the job asks for
+# a self-hosted runner labelled kl-local-ci-only. None is registered under that label, so on GitHub the job waits and
+# never runs. The signed local runner plans it regardless of the label, and names CPUs for it alone in
+# TIMING_CPUS.
+name: timing
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: [self-hosted, kl-local-ci-only]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Every check is in exactly one part, and every part is a job
+        run: python3 tools/test_local_ci_parts.py
+      - name: make check, the part that measures time
+        run: make check-timing

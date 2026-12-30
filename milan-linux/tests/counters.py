@@ -98,6 +98,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# as <linux/time.h> has it: a Python built with old headers has no name for it
+CLOCK_TAI = getattr(time, "CLOCK_TAI", 11)
 sys.dont_write_bytecode = True
 
 
@@ -142,7 +144,7 @@ def shift_ns(s: "Stream") -> int:
 
 
 def tai_ns() -> int:
-    return time.clock_gettime_ns(time.CLOCK_TAI)        # gPTP time on a veth without a PHC (gptp_time.h)
+    return time.clock_gettime_ns(CLOCK_TAI)        # gPTP time on a veth without a PHC (gptp_time.h)
 
 
 class Stream:

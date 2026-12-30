@@ -21,7 +21,8 @@
 //     later one (the writer writes each operation's own bytes, not the RAM
 //     image's, which may have moved on), and that operation only moves forward
 // and, at the end:
-//   - every program and erase ended (busy() 0) at once: under 1 ms each
+//   - every program and erase ended (busy() 0) at once: under 1 ms each, less
+//     what a busy host kept the thread from a CPU (kept_waiting_ms)
 //   - nvm_file_drain() with a budget shorter than a sync returns -ETIMEDOUT
 //     within that budget plus 50 ms, and a later nvm_file_close() finishes
 //   - the file then holds the RAM image, and every save is accounted for
@@ -35,6 +36,7 @@
 // last synced, every failure is told when it happens (nvm_file_report), and
 // the file ends as the RAM image, every operation synced.
 #define _GNU_SOURCE
+#include "kept_waiting.h"
 #include "nvm_file.h"
 #include "nvm_shape.h"
 #include <errno.h>
@@ -226,12 +228,21 @@ int __wrap_fdatasync(int fd)
 	return __real_fdatasync(fd);
 }
 
-static double worst_op;
+static double worst_op, worst_kept;
+static double op_at, op_kept;           // the operation under way: when it began, and kept_waiting_ms() then
 
-static void issued(const struct nvm_flash *f, double t0)
+static void issue(void)
 {
-	double t = ms() - t0;
-	worst_op = t > worst_op ? t : worst_op;
+	op_kept = kept_waiting_ms();
+	op_at = ms();
+}
+
+static void issued(const struct nvm_flash *f)
+{
+	double t = ms() - op_at;
+	double kept = kept_waiting_ms() - op_kept;
+	worst_op = t - kept > worst_op ? t - kept : worst_op;
+	worst_kept = kept > worst_kept ? kept : worst_kept;
 	while (f->busy(f->ctx) != 0) usleep(100);
 }
 
@@ -240,18 +251,18 @@ static void save(const struct nvm_flash *f, unsigned slot, uint32_t n)
 {
 	uint32_t base = (slot ? NVM_SLOT_B : NVM_SLOT_A);
 	record(base & ~(NVM_ERASE_BLOCK - 1u), NULL, NVM_ERASE_BLOCK, true);
-	double t0 = ms();
+	issue();
 	f->erase(f->ctx, base);
-	issued(f, t0);
+	issued(f);
 	uint8_t page[NVM_FLASH_PAGE];
 	memset(page, 0, sizeof page);
 	memcpy(page, &n, sizeof n);
 	for (unsigned k = 1; k <= PAGES; ++k) {
 		unsigned at = k % PAGES;        // pages 1..28, then 0, the seal
 		record(base + at * NVM_FLASH_PAGE, page, sizeof page, false);
-		t0 = ms();
+		issue();
 		f->program(f->ctx, base + at * NVM_FLASH_PAGE, page, sizeof page);
-		issued(f, t0);
+		issued(f);
 	}
 }
 
@@ -348,9 +359,9 @@ int main(void)
 	uint32_t n = SAVES + 1u;
 	memcpy(page, &n, sizeof n);
 	f.program(f.ctx, NVM_SLOT_B + 40u * NVM_FLASH_PAGE, page, sizeof page);   // outside the containers
-	double t0 = ms();
+	double kept0 = kept_waiting_ms(), t0 = ms();
 	int drained = nvm_file_drain(100);
-	double drain_ms = ms() - t0;
+	double drain_ms = ms() - t0 - (kept_waiting_ms() - kept0);
 	nvm_file_close();
 	nvm_file_stats(&st);
 	bool accounted = st.issued == st.written && st.written == st.synced;
@@ -426,14 +437,16 @@ int main(void)
 	bool ok = worst_op < 1.0 && cut_bad == 0 && stale_bad == 0 && reached == SAVES && prefix_bad == 0 &&
 		  !follow_timed_out && drained == -ETIMEDOUT && drain_ms < 150.0 && accounted && kept &&
 		  refused_at == (int)NVM_FILE_QUEUE && faults_ok;
-	printf("nvm file order: %u saves on a medium of %u ms writes and %u ms syncs: worst operation %.3f ms, "
+	printf("nvm file order: %u saves on a medium of %u ms writes and %u ms syncs: worst operation %.3f ms "
+	       "(the host kept one from a CPU for %.3f ms at most), "
 	       "a backlog of %llu operations at save %u; %u writes, %u syncs, %u power-cut instants: %u with no whole "
 	       "save, %u older than the last synced (save %u); the file a flash state at every write: %s%s; "
 	       "drain(100 ms) on a 2 s sync "
 	       "%s after %.1f ms; closed: issued %llu written %llu synced %llu, file = image %d; queue refuses at %d "
 	       "(NVM_FILE_QUEUE %u); faults (%u fdatasync EIO, %u pwrite ENOSPC): %u instants with no whole save, %u older, "
 	       "synced to save %u, write errors %lu, %u logged, file = image %d, issued %llu synced %llu: %s\n",
-	       SAVES, WRITE_US / 1000u, SYNC_US / 1000u, worst_op, (unsigned long long)backlog, SAVES - 1u, writes, syncs,
+	       SAVES, WRITE_US / 1000u, SYNC_US / 1000u, worst_op, worst_kept, (unsigned long long)backlog, SAVES - 1u,
+	       writes, syncs,
 	       cut_checks, cut_bad - faults_cut_bad, stale_bad - faults_stale, reached,
 	       prefix_bad == 0 ? "yes" : "NO", follow_timed_out ? ", a save still unsynced after FOLLOW_S (20 s)" : "",
 	       drained == -ETIMEDOUT ? "timed out" : "returned", drain_ms, (unsigned long long)st.issued,

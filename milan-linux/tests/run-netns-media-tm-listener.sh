@@ -20,6 +20,9 @@ set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-media-tm-listener.sh <build dir>}")
+	# the block keeps the first few faults and the last few, and on a host that wakes threads late the PDUs it makes
+	# late push out the losses graded here: refused, with its measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" media-tm-listener || exit $?
 	exec timeout --kill-after=5s 180s sh "$HERE/in-netns.sh" sh "$0" --inside "$B"
 fi
 B=$2
@@ -28,14 +31,18 @@ export AVB_DIAGNOSTICS=0 AVB_MEDIA_TELEMETRY=1
 TMP=$(mktemp -d)
 DPA=/milan-dp-tma-$$; MDA=/milan-media-tma-$$
 DPB=/milan-dp-tmb-$$; MDB=/milan-media-tmb-$$
-CTRLDS= MEDIAD_A= MEDIAD_B= CAPTURE= WATCH=
+CTRLDS= MEDIAD_A= MEDIAD_B= CAPTURE= BLOCK_WATCH=
+. "$HERE/host_watch.sh"
 cleanup() {
-	kill $CAPTURE $WATCH $MEDIAD_A $MEDIAD_B $CTRLDS 2>/dev/null || true
+	stop_watch
+	kill $CAPTURE $BLOCK_WATCH $MEDIAD_A $MEDIAD_B $CTRLDS 2>/dev/null || true
 	wait 2>/dev/null || true
 	for name in "$DPA" "$MDA" "$MDA-tm" "$MDA-tm-talker" "$DPB" "$MDB" "$MDB-tm" "$MDB-tm-listener"; do rm -f "/dev/shm$name"; done
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
+# the host through the run, reported beside a failure
+start_watch media-tm-listener
 
 fail=0
 check() { if [ "$2" = 0 ]; then echo "[PASS] $1: $3"; else echo "[FAIL] $1: $3"; fail=1; fi; }
@@ -80,7 +87,7 @@ check "a listener alone turns the telemetry on" "$(grep -q '^media telemetry on:
 	"$(grep '^media telemetry' "$TMP/mediad-b.log")"
 
 python3 -I "$HERE/media_tm.py" watch listener "/dev/shm$MDB-tm" "$TMP/faults" &
-WATCH=$!
+BLOCK_WATCH=$!
 for pid in "$MEDIAD_B" "$MEDIAD_B" "$MEDIAD_A" "$MEDIAD_A" "$MEDIAD_A" "$MEDIAD_A"; do
 	kill -STOP "$pid"
 	sleep "$STOP"
@@ -100,9 +107,9 @@ sleep 1
 end B "$MEDIAD_B"
 MEDIAD_B=
 sleep 0.2                       # the watch reads the last block too
-kill "$WATCH"
-wait "$WATCH" || true
-WATCH=
+kill "$BLOCK_WATCH"
+wait "$BLOCK_WATCH" || true
+BLOCK_WATCH=
 keys_b > "$TMP/keys"
 wait "$CAPTURE" || check "the record of the wire" 1 "$(cat "$TMP/capture.log")"
 CAPTURE=
@@ -110,7 +117,7 @@ python3 -I "$HERE/media_tm.py" listener "/dev/shm$MDB-tm" "$TMP/keys" "$TMP/wire
 
 if [ "$fail" -ne 0 ]; then
 	for f in "$TMP"/*.log; do echo "--- $f"; tail -n 30 "$f"; done
-	echo "media telemetry, listener: FAIL"
+	report_watch media-tm-listener
 	exit 1
 fi
 echo "media telemetry, listener: PASS"
