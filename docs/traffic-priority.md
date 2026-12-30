@@ -130,10 +130,6 @@ Each start logs the mode in a `media-mode:` line, and `S95avb status` prints it.
 
 - `S95avb loops-refused` then puts class A's NAPI threads on CPUs 3 and 2. Class A is sent and received as with `AVB_LOOPS=0`, with the priorities of 4.0.3.
 - The loops stay off until the next `S95avb restart` or boot, which tries them again.
-- At a stop, both loops end and close their AF_XDP sockets first. Then `milan-mediad` puts back what it changed for them: the interrupts, the NAPIs and the kernel threads' priorities.
-- A `milan-mediad` still there 3 s after SIGTERM is killed. `milan-bridge.sh` logs that as an error (`still present after 3 s: SIGKILL sent`).
-- One still there 1 s after that is logged too (`is still there 1 s after the SIGKILL`).
-- The next start puts its changes back once it has ended. While it is still there, that start runs without the loops, and the settings first found stay recorded.
 - `milan-mediad` records what it changes for the loops in `/run/avb/loops-undo`. When it is killed, the next start puts everything back from there.
 - What cannot be put back then, because the port is down or a call fails, stays recorded for the start after it.
 
@@ -163,6 +159,22 @@ What no AVB stack leads to:
 - A wrong layout value in `/etc/avb/avb.env` does the same, so a trial edit there can cost the slot.
 - `avb-irq.sh napi-verify` checks the layout first and names an error in it, without changing any thread.
 - `validation/pb2-tsn/test-boot-chain.sh` runs this chain on a host: S95avb, S99bootgood, S04watchdog and U-Boot's slot chooser.
+
+### A stop
+
+- Both loops end and close their AF_XDP sockets first. Then `milan-mediad` puts back what it changed for them: the interrupts, the NAPIs and the kernel threads' priorities.
+- From then on the NAPI threads on CPU 0 take the streams that still come in, and CPU 0 is full.
+- So the last thread of `milan-mediad` moves to the talker's CPU (`AVB_RT_CPU`), which is free by then. There it gives the process's memory back. A start without the loops keeps all CPUs.
+- A daemon still there 3 s after SIGTERM is killed. `milan-bridge.sh` logs that as an error (`still present after 3 s: SIGKILL sent`).
+- One still there 1 s after that is logged too (`is still there 1 s after the SIGKILL`). Both times go by the clock.
+- A daemon is gone once all its threads have ended, also if `init` has not cleared it yet.
+- The next start puts its changes back once it has ended. While it is still there, that start runs without the loops, and the settings first found stay recorded.
+
+**How to modify.** The times are in `halt()`, and what counts as gone in `runs()`, both in [`milan-bridge.sh`](../milan-linux/scripts/milan-bridge.sh). `proc_runs.h` has the same rule for the C code. Run `check-bridge-args` and `check-loops-undo`.
+
+**Impact.** A grace too short kills a daemon that is still writing its reports.
+
+If the stop does not wait for the last thread, the next daemon can find the sound card taken.
 
 ## The arbitration chain
 
