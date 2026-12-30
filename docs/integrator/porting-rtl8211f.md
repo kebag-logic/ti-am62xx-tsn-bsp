@@ -109,9 +109,9 @@ Both reset times are to be confirmed with the vendor's data sheet.
 **Connect the reset line if you can.** Without it, closing and opening eth0 does not reset the chip, and two things stay as the loader left them:
 
 - the register page: the driver takes it as the chip's own, right or wrong;
-- the spread-spectrum bits: the driver does not clear them, and with one set eth0 never opens.
+- each bit of the four set-up registers that the driver does not know.
 
-A chip that a loader never touches is not concerned. These are limits of 4.1.0, not solved in the driver.
+A chip that a loader never touches is not concerned.
 
 Leave out `interrupts`, `realtek,aldps-enable`, every `realtek,*-ssc-enable`, and all `ti,` and `kebag-logic,` properties. They are for other chips, or the build check refuses them.
 
@@ -149,7 +149,17 @@ Kernel patch [0060](../../res/tdm8-pb2/ethcap-patches/0060-realtek-rtl8211f-chec
 
 **It reads the set-up back.** EEE, ALDPS, spread spectrum and the switched-off clock output must be as the tree asks. If not, eth0 does not open.
 
-Patch [0067](#a-phy-that-stops-answering-is-reset) adds the RGMII delays to that list: a wrong one gives CRC errors.
+Patch [0065](../../res/tdm8-pb2/ethcap-patches/0065-realtek-rtl8211f-keep-unknown-bits.patch) adds the RGMII delays to that list: a wrong one gives CRC errors. It also makes one rule for all that this driver reads:
+
+> **Nothing read once is believed.** A value counts if two reads running give it, of four at most. All ones is no answer, never a value.
+
+At each opening, with that rule:
+
+1. The driver notes the register page and four registers, as the reset left them: `0x18`, `0x19`, and the two with the delays, `0x11` and `0x15` on page `0xd08`.
+2. It sets the chip up. Then each of the four must have the tree's settings, and every other bit as noted. What differs is written again.
+3. If it had to write, it resets the chip once more by software, and looks at all four again. Some bits of `0x19` may take effect only at such a reset.
+
+Two reads that are wrong in the same way still pass. So does a lost write to the wake-up or interrupt registers, which are not read back.
 
 The chip must also be back on its register page, where the link's speed is read. The driver notes that page at each opening, after the reset.
 
@@ -165,13 +175,16 @@ The first three lines are about the ID. They differ from [the DP83867's check](.
 | `no PHY ID in 3 reads: the port stays closed` | at this opening: silence, or answers that differ |
 | `wrong device tree: …` with both IDs | at this opening: the same other ID twice running |
 | `page register not readable: nothing written` | the right ID, but no register page: no two of three reads agree, or silence |
-| `PHYCR1 or PHYCR2 not readable: nothing written` | the same for one of the two registers that the set-up changes |
-| `set-up not confirmed (page, delays, EEE, …)` | the read-back differs, three times |
+| `register 0x… not readable: nothing changed` | the same for one of the four registers that the set-up changes |
+| `set-up not confirmed (page, delays, EEE, …)` | a setting did not take in three writes, or could not be read |
 | `not on its page … after the set-up` | the last step left the chip on another page |
 
 After each of the last four, this opening failed and the next one starts again.
 
-`register 0x19: bits 0x… are not as after the reset`, or `0x18`, is no failure: eth0 is open. A bit that the driver does not know changed and did not change back. Please add the line to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+Two more lines are no failure: eth0 is open. Please add them to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+
+- `register 0x…: bits 0x… are not as after the reset`: a bit that the driver does not know changed, and did not change back.
+- `a soft reset changed register 0x19 from 0x… to 0x…`: what the chip does by itself at a software reset.
 
 The second line can also mean another chip that answers badly. The third can also mean an RTL8211F whose ID came shifted by a bit, twice running.
 
@@ -185,46 +198,52 @@ The kernel looks at the PHY once a second.
 
 One bad read there could drop the link. It could also give the processor's port a wrong speed, which stays while the link is up.
 
-Kernel patch [0066](../../res/tdm8-pb2/ethcap-patches/0066-realtek-rtl8211f-polled-reads-confirmed.patch) asks again before anything changes:
+Kernel patch [0066](../../res/tdm8-pb2/ethcap-patches/0066-realtek-rtl8211f-polled-reads-confirmed.patch) asks again before anything changes, with [the same rule](#what-the-driver-adds):
 
 ```mermaid
 flowchart TD
     Poll[One poll a second] --> Was{Was the link up?}
-    Was -->|yes, and one read says down| Three[Read three registers again, up to three times]
+    Was -->|yes, and one read says down| Three[Three registers, each until two reads running agree]
     Three -->|all three say up| Keep[The link stays up, counted]
     Three -->|not so| Down[The link goes down]
-    Was -->|no, and it comes up| Twice[Read the speed until two reads running agree]
+    Was -->|no, and it comes up| Twice[The speed, until two reads running agree]
     Twice -->|they agree| Up[The port gets that speed]
-    Twice -->|they do not| Hold[Down for this poll, three polls at most]
+    Twice -->|they do not| Hold[Down for this poll]
 ```
 
-*With the link up and nothing wrong, a poll reads as often as before. As the link comes up it reads the speed twice.*
+*With the link up and nothing wrong, a poll reads as often as before.*
+
+After three polls held for the speed register, each further one also accepts a speed without that register's link bit. The status register must then show the link, twice.
 
 STAT1000 is a second reason to hold.
 
 A read without an answer, or one bit late, can look like a failed choice of master and slave. For that the kernel stops the PHY.
 
-The [DP83867's driver](../link-policy.md#a-missed-read-that-looks-like-a-fault) has the same rule, and the same limit: a partner that offers 1000 Mb/s half duplex too.
+The [DP83867's driver](../link-policy.md#a-missed-read-that-looks-like-a-fault) has the same rule, and the same limits: two late words that nothing tells from a real fault.
 
 If the port runs at another speed than the link, the link goes down for one second. It then comes up at the right speed.
+
+Without the link bit that takes four seconds.
+
+What the partner offers, PAUSE too, is read once: `ethtool` only shows it, and this board offers no PAUSE.
 
 `ethtool --phy-statistics eth0` counts what happened:
 
 | Counter | One more means |
 |---|---|
-| `link_down_ignored` | one read said down, the next ones up: a bad read, or a loss shorter than a second |
-| `link_up_held` | the link was held down for one poll more: its speed was not read twice alike, or STAT1000 not read |
-| `link_up_unconfirmed` | after three such seconds it came up without the link bit of the speed register |
+| `link_down_ignored` | one read said down, the next ones up: a bad read, or a real loss shorter than a second |
+| `link_up_held` | the link was held down for one poll more: no sure speed, or STAT1000 not read |
+| `link_up_unconfirmed` | the link came up without the link bit of the speed register |
 | `link_mode_corrected` | the port had another speed or duplex than the link |
-| `silent_resets` | the PHY stopped answering and was reset, see [below](#a-phy-that-stops-answering-is-reset) |
+| `silent_resets` | the PHY gave no answer at three polls and was reset, see [below](#a-phy-that-stops-answering-is-reset) |
 
-The first four at 0 mean that nothing had to be put right.
+They count what the driver did, not why. The first four at 0 mean that nothing had to be put right.
 
 A few `link_down_ignored` in an hour are bad reads that did no harm: note them in the soak's result.
 
-`link_up_unconfirmed` above 0 on a good cable means that the speed register does not read as the driver expects. Please report it.
+`link_up_unconfirmed` above 0 on a good cable means that no sure speed with the link bit was read at three polls. Please report it, with register 26.
 
-A link that never comes up while `link_up_held` rises each second means that the register shows no speed at all. Please report that too, with register 26.
+`link_up_held` can rise each second while the link never comes up. Then no poll gets a sure speed, or STAT1000 is never read. Please report registers 10 and 26.
 
 ## A PHY that stops answering is reset
 
@@ -232,12 +251,20 @@ A PHY that answers no read any more has no link, and the kernel alone never brin
 
 Kernel patch [0067](../../res/tdm8-pb2/ethcap-patches/0067-realtek-rtl8211f-silent-chip-reset.patch) resets it, if the tree names a reset line:
 
-1. Without a link, each poll also reads the PHY's ID.
-2. After three polls running without an answer it is reset and set up as when eth0 opens. Then it starts autonegotiation again.
-3. No link counts until two things read back right: that set-up, and what the PHY offers its partner. PAUSE and EEE are part of it.
-4. If one does not, the next reset comes after 30 s, then after 60 s, up to 480 s. Closing and opening eth0 starts this anew.
+1. Without a link, each poll also reads the PHY's ID. If that has no answer it asks register 0.
+2. After three polls running without any answer the PHY is reset and set up as when eth0 opens.
+3. No link counts until this reads back right, with [the same rule](#what-the-driver-adds). It is the set-up, and what the kernel wrote for the link (table below).
+4. If something does not, the next reset comes after 30 s, then after 60 s, up to 480 s. Closing and opening eth0 starts this anew.
 
-Each reset adds one to `silent_resets` and writes `no answer: reset` to `dmesg`. One of them points at the supply or the cap's seat.
+| Speed | Read back after the reset |
+|---|---|
+| autonegotiation | the offer with PAUSE, the role if you set one, EEE, no test mode |
+| 10 or 100 Mb/s forced | register 0 |
+| 1000 Mb/s forced | the offer and the role; **not** EEE, which the kernel does not write then |
+
+Each reset adds one to `silent_resets` and writes `no answer: reset` to `dmesg`. The line says whether the PHY is set up again; the link comes later.
+
+Look at the supply and the cap's seat first. The counter alone does not say what was wrong.
 
 **What it does not see:** a PHY that lost its supply and answers again within three polls.
 
@@ -247,7 +274,7 @@ It then runs with its reset values, EEE on, until eth0 is closed and opened.
 
 1. `dmesg | grep -i rtl8211f` names the driver, with no `wrong device tree` and no `not read at probe` line.
 2. `ethtool eth0` shows 1000 Mb/s, full duplex.
-3. With the link up, `milan-phyreg eth0 0 10 26 31` reads the four registers that the driver relies on. [What they must show](#the-four-registers) is below.
+3. With the link up, `milan-phyreg eth0 0 10 25 26 31` reads five registers that the driver relies on. [What they must show](#the-registers-to-check) is below.
 4. `avb-link.sh check` passes with the link up: PAUSE and EEE off, read at the PHY.
 5. The same with a partner that offers EEE: `ethtool --show-eee eth0` says it is not active. Then close and open eth0 and look once more.
 6. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, try another cable and partner first.
@@ -256,7 +283,7 @@ It then runs with its reset values, EEE on, until eth0 is closed and opened.
 
 If CRC errors stay in one direction with every cable and partner, check the RGMII delays. The chip's delay is on or off, without steps to tune.
 
-### The four registers
+### The registers to check
 
 No public source confirms these values for this chip. The driver is safe if they differ, but a guard may then not work.
 
@@ -264,8 +291,13 @@ No public source confirms these values for this chip. The driver is safe if they
 |---|---|---|
 | 0 | bits 4 to 0 are 0 | the same |
 | 10 | bits 9 and 8 are 0 | the same |
+| 25 (`0x19`) | note it: bit 1 after a cold start | the same value |
 | 26, bits `0x063c` | `0x002c` | `0x001c` |
 | 31 | the page the driver keeps: note it | the same value |
+
+Bit 2 of register 26 is the link bit. U-Boot's driver has it, for this chip. Pull the cable once: it must go to 0.
+
+No driver in public source code names bit 1 of register 25. If a soft reset changes it, `dmesg` has the line [above](#what-it-says).
 
 If one differs, please add it to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 

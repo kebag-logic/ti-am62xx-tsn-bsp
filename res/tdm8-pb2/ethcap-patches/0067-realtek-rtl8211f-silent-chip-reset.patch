@@ -10,42 +10,49 @@ port is closed and opened, which pulses its reset line. A chip that lost
 its supply for a moment answers again, but with its reset values: EEE on,
 and RGMII delays that the board may not want. phylib notices neither.
 
-So after each poll without a link, the driver reads the chip's ID. Any word
-but all ones is an answer, also half an ID or a shifted one.
+So after each poll without a link the driver looks for an answer: any word
+but all ones, in the ID or in BMCR.
 
 - No answer at three polls running, with no link between them: the chip is
   reset through its reset line, with the device tree's times, and set up as
-  when the port opens. Autonegotiation starts again.
-- phylib does not read back what it writes as the offer. After this reset
-  the driver does: the modes and PAUSE, the role if the user set one, EEE,
-  and no test mode. A lost write would leave the chip's own offer.
-- Until both are confirmed no link counts, also if the user forces a speed
-  meanwhile. So no frame passes a chip with EEE on or wrong delays.
+  when the port opens.
+- phylib does not read back what it writes for the link. After this reset
+  the driver does, by the rule of rtl8211f_sure(). A lost write would leave
+  the chip's own offer, or the MAC at another speed than the user forced.
+  - With autonegotiation: the modes and PAUSE, the role if the user set
+    one, no test mode, and EEE.
+  - With a forced speed below 1000 Mb/s: BMCR.
+  - With 1000 Mb/s forced, phylib autonegotiates with that mode alone: as
+    the first, but not EEE.
+- Until the set-up (0065) and this are confirmed no link counts, also if
+  the user forces a speed meanwhile. The log line then says that the chip
+  is set up again. Its link comes later, at a poll as always.
 - One reset, then the next after 30 s at the earliest, then after 60 s, up
   to 480 s, until a set-up takes. A chip that is dead costs a reset every
   eight minutes, not one every three seconds. When the port is opened, this
   starts anew.
 - Without a reset line nothing is reset.
 
-The set-up now reads the RGMII delays back too. A page select that was
-lost while they were written left them as they were, and the port with CRC
-errors. Now that opening is refused, or this reset tried again.
+What stays:
 
-A chip that lost its supply and answers again within three polls is not
-noticed. Its reset values then last until the port is opened again.
+- A chip that lost its supply and answers again within three polls is not
+  noticed. Its reset values then last until the port is opened again.
+- phylib does not write EEE while the speed is forced, at an opening
+  either. At 1000 Mb/s forced the chip then offers EEE after a reset.
+- The write that starts autonegotiation leaves nothing to read back.
 
 With the link up nothing is read more than before. With the link down, a
-poll reads the first half of the ID as well, and the second if the first
-has no answer.
+poll reads the first half of the ID as well, and the rest only if that has
+no answer.
 
-Only a polled RTL8211F (001cc916) with a reset line is reset, and only
-while it autonegotiates. The delays are read back for each RTL8211F.
+Only a polled RTL8211F (001cc916) with a reset line is reset, and a silent
+one only while it autonegotiates.
 
 One counter more in ethtool --phy-statistics: silent_resets.
 ---
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
-@@ -351,6 +351,11 @@
+@@ -350,6 +350,11 @@
  	u64 link_up_held;
  	u64 link_up_unconfirmed;
  	u64 link_mode_corrected;
@@ -57,84 +64,28 @@ One counter more in ethtool --phy-statistics: silent_resets.
  };
  
  struct rtl8261x_priv {
-@@ -1505,6 +1510,28 @@
- 	return phy_modify(phydev, RTL8211F_PHYCR1, RTL8211F_ALDPS, 0);
+@@ -770,9 +775,14 @@
+ 	return (u32)high << 16 | low;
  }
  
-+/* Whether the chip delays the clocks that the device tree gives to it. A page
-+ * select that was lost as they were written leaves them as they were, and the
-+ * port with CRC errors.
-+ */
-+static int rtl8211f_check_delays(struct phy_device *phydev)
-+{
-+	bool tx = phydev->interface == PHY_INTERFACE_MODE_RGMII_ID ||
-+		  phydev->interface == PHY_INTERFACE_MODE_RGMII_TXID;
-+	bool rx = phydev->interface == PHY_INTERFACE_MODE_RGMII_ID ||
-+		  phydev->interface == PHY_INTERFACE_MODE_RGMII_RXID;
-+	int txcr, rxcr;
++/* in place of a page: the registers of autonegotiation in MMD 7 */
++#define RTL8211F_MMD_AN		(-MDIO_MMD_AN)
 +
-+	if (!phy_interface_is_rgmii(phydev))
-+		return 0;
-+	txcr = phy_read_paged(phydev, RTL8211F_RGMII_PAGE, RTL8211F_TXCR);
-+	rxcr = phy_read_paged(phydev, RTL8211F_RGMII_PAGE, RTL8211F_RXCR);
-+	if (txcr < 0 || rxcr < 0 || !!(txcr & RTL8211F_TX_DELAY) != tx ||
-+	    !!(rxcr & RTL8211F_RX_DELAY) != rx)
-+		return -EIO;
-+	return 0;
-+}
-+
- /* PHYCR2's bits that the set-up writes; the others stay as the reset left them */
- static u16 rtl8211f_phycr2_written(struct rtl821x_priv *priv)
+ /* A register on @page, or with 0 on the page that the chip is on after a reset */
+ static int rtl8211f_read_at(struct phy_device *phydev, int page, u32 reg)
  {
-@@ -1592,12 +1619,26 @@
- 	return 0;
++	if (page == RTL8211F_MMD_AN)
++		return phy_read_mmd(phydev, MDIO_MMD_AN, reg);
+ 	return page ? phy_read_paged(phydev, page, reg) : phy_read(phydev, reg);
  }
  
-+/* A read-back, asked for again: a wrong set-up stays wrong, a bad read does not */
-+static int rtl8211f_confirm(struct phy_device *phydev,
-+			    int (*check)(struct phy_device *phydev))
-+{
-+	int i, ret;
-+
-+	for (i = 0; i < RTL8211F_READS; i++) {
-+		ret = check(phydev);
-+		if (!ret)
-+			break;
-+	}
-+	return ret;
-+}
-+
- /* The RTL8211F's config_init, phylib's first call at an attach. */
- static int rtl8211f_checked_config_init(struct phy_device *phydev)
- {
- 	struct rtl821x_priv *priv = phydev->priv;
--	int ret, i;
- 	u32 other;
-+	int ret;
+@@ -1660,10 +1670,18 @@
+ 		return ret;
  
- 	if (!priv->id_right) {
- 		other = rtl8211f_check_id(phydev);
-@@ -1617,19 +1658,23 @@
- 
- 	ret = rtl8211f_power_saving_off(phydev);
- 	if (!ret)
-+		ret = rtl8211f_confirm(phydev, rtl8211f_check_delays);
-+	if (!ret)
- 		ret = rtl8211f_keep_other_bits(phydev);
--	if (!ret) {
--		/* a wrong set-up stays wrong, a bad read does not */
--		for (i = 0; i < RTL8211F_READS; i++) {
--			ret = rtl8211f_check_set_up(phydev);
--			if (!ret)
--				break;
--		}
--	}
+ 	ret = rtl8211f_settle_set_up(phydev);
 -	if (ret)
--		phydev_err(phydev, "set-up not confirmed (page, EEE, ALDPS, spread spectrum, clock output): %pe\n",
-+	if (!ret)
-+		ret = rtl8211f_confirm(phydev, rtl8211f_check_set_up);
 +	if (ret) {
-+		phydev_err(phydev, "set-up not confirmed (page, delays, EEE, ALDPS, spread spectrum, clock output): %pe\n",
+ 		phydev_err(phydev, "set-up not confirmed (page, delays, EEE, ALDPS, spread spectrum, clock output): %pe\n",
  			   ERR_PTR(ret));
 -	return ret;
 +		return ret;
@@ -149,7 +100,16 @@ One counter more in ethtool --phy-statistics: silent_resets.
  }
  
  /* phylib runs this after the probe too, where nothing is written. At an
-@@ -2367,16 +2412,163 @@
+@@ -2122,6 +2140,8 @@
+ 					 RTL_PHYSR_MASTER)
+ /* BMCR bits that a PHY returns as 0 (IEEE 802.3, 22.2.4.1) */
+ #define RTL8211F_BMCR_RESERVED		GENMASK(4, 0)
++/* the ones it has, but the one-way enable of clause 66 */
++#define RTL8211F_BMCR_USED		GENMASK(15, 6)
+ #define RTL8211F_BMSR_UP		(BMSR_LSTATUS | BMSR_ANEGCOMPLETE)
+ /* polls running that may keep a link down which no two PHYSR reads confirm */
+ #define RTL8211F_LINK_UP_HOLDS		3
+@@ -2376,16 +2396,187 @@
  	return 0;
  }
  
@@ -159,14 +119,21 @@ One counter more in ethtool --phy-statistics: silent_resets.
 +#define RTL8211F_RESET_WAIT_MIN_S	30
 +#define RTL8211F_RESET_WAIT_MAX_S	480
 +
-+/* Any word but all ones is an answer, also half an ID, or one shifted by a bit */
++/* Any word but all ones is an answer, also one shifted by a bit. A link that is
++ * down asks the first of these at each poll, and the others only if it is silent:
++ * the ID, then BMCR, whose low bits are 0 in any chip.
++ */
 +static bool rtl8211f_answers(struct phy_device *phydev)
 +{
-+	int id = phy_read(phydev, MII_PHYSID1);
++	static const u8 regs[] = { MII_PHYSID1, MII_PHYSID2, MII_BMCR };
++	int i, value;
 +
-+	if (id < 0 || id == 0xffff)
-+		id = phy_read(phydev, MII_PHYSID2);
-+	return id >= 0 && id != 0xffff;
++	for (i = 0; i < ARRAY_SIZE(regs); i++) {
++		value = phy_read(phydev, regs[i]);
++		if (value >= 0 && value != 0xffff)
++			return true;
++	}
++	return false;
 +}
 +
 +/* CTRL1000's role bits as phylib writes them, or -1 if it leaves them */
@@ -186,42 +153,59 @@ One counter more in ethtool --phy-statistics: silent_resets.
 +	}
 +}
 +
-+/* Whether the chip offers its partner what phylib wrote: the modes and PAUSE, the
-+ * role, EEE, and no test mode. After a reset the chip offers more than that, and
-+ * phylib does not read its writes back.
-+ */
-+static int rtl8211f_check_offer(struct phy_device *phydev)
++/* Whether a register has what phylib wrote */
++static int rtl8211f_check(struct phy_device *phydev, int page, u32 reg,
++			  u16 mask, u16 want)
 +{
-+	u32 adv = linkmode_adv_to_mii_adv_t(phydev->advertising);
-+	u32 gig = linkmode_adv_to_mii_ctrl1000_t(phydev->advertising);
-+	u32 eee = phydev->eee_cfg.eee_enabled ?
-+		  linkmode_to_mii_eee_cap1_t(phydev->advertising_eee) : 0;
++	return rtl8211f_sure(phydev, page, reg, mask) == want ? 0 : -EIO;
++}
++
++/* Whether the chip has what phylib wrote for its link, which phylib does not read
++ * back. After a reset the chip offers all it can, EEE and PAUSE too.
++ *
++ * - autonegotiation: the modes and PAUSE, the role, no test mode, and EEE
++ * - a forced speed below 1000 Mb/s: BMCR
++ * - 1000 Mb/s forced: phylib autonegotiates with that mode alone. As above, but
++ *   not EEE: phylib does not write it then, at an opening either.
++ */
++static int rtl8211f_check_config(struct phy_device *phydev)
++{
 +	u32 known = GENMASK(15, 13) | ADVERTISE_1000FULL | ADVERTISE_1000HALF;
++	bool aneg = phydev->autoneg == AUTONEG_ENABLE;
 +	int role = rtl8211f_role_wanted(phydev);
-+	int value;
++	u32 adv = 0, gig, eee;
++	int ret;
 +
-+	if (phydev->autoneg != AUTONEG_ENABLE)
-+		return 0;
-+
-+	value = phy_read(phydev, MII_ADVERTISE);
-+	if (value < 0 || (value & (ADVERTISE_ALL | ADVERTISE_100BASE4 |
-+				   ADVERTISE_PAUSE_CAP |
-+				   ADVERTISE_PAUSE_ASYM)) != adv)
-+		return -EIO;
++	if (!aneg && phydev->speed < SPEED_1000)
++		return rtl8211f_check(phydev, 0, MII_BMCR, RTL8211F_BMCR_USED,
++				      mii_bmcr_encode_fixed(phydev->speed,
++							    phydev->duplex));
++	if (aneg) {
++		adv = linkmode_adv_to_mii_adv_t(phydev->advertising);
++		gig = linkmode_adv_to_mii_ctrl1000_t(phydev->advertising);
++	} else {
++		gig = phydev->duplex == DUPLEX_FULL ? ADVERTISE_1000FULL :
++						      ADVERTISE_1000HALF;
++	}
++	ret = rtl8211f_check(phydev, 0, MII_ADVERTISE, ADVERTISE_ALL |
++			     ADVERTISE_100BASE4 | ADVERTISE_PAUSE_CAP |
++			     ADVERTISE_PAUSE_ASYM, adv);
++	if (ret)
++		return ret;
 +
 +	if (role >= 0) {
 +		known |= CTL1000_ENABLE_MASTER | CTL1000_AS_MASTER |
 +			 CTL1000_PREFER_MASTER;
 +		gig |= role;
 +	}
-+	value = phy_read(phydev, MII_CTRL1000);
-+	if (value < 0 || (value & known) != gig)
-+		return -EIO;
++	ret = rtl8211f_check(phydev, 0, MII_CTRL1000, known, gig);
++	if (ret || !aneg)
++		return ret;
 +
-+	value = phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_EEE_ADV);
-+	if (value < 0 || (value & (MDIO_EEE_100TX | MDIO_EEE_1000T)) != eee)
-+		return -EIO;
-+	return 0;
++	eee = phydev->eee_cfg.eee_enabled ?
++	      linkmode_to_mii_eee_cap1_t(phydev->advertising_eee) : 0;
++	return rtl8211f_check(phydev, RTL8211F_MMD_AN, MDIO_AN_EEE_ADV,
++			      MDIO_EEE_100TX | MDIO_EEE_1000T, eee);
 +}
 +
 +/* Resets the chip through its reset line, with the device tree's times, and
@@ -240,7 +224,7 @@ One counter more in ethtool --phy-statistics: silent_resets.
 +	ret = phy_config_aneg(phydev);
 +	if (ret < 0)
 +		return ret;
-+	ret = rtl8211f_confirm(phydev, rtl8211f_check_offer);
++	ret = rtl8211f_check_config(phydev);
 +	if (ret || phydev->autoneg != AUTONEG_ENABLE)
 +		return ret;
 +	return genphy_restart_aneg(phydev);
@@ -280,7 +264,7 @@ One counter more in ethtool --phy-statistics: silent_resets.
 +		phydev_warn(phydev, "no answer: reset, not set up again (%pe), the next try in %u s\n",
 +			    ERR_PTR(ret), wait_s);
 +	else
-+		phydev_warn(phydev, "no answer: reset and set up again\n");
++		phydev_warn(phydev, "no answer: reset and set up again, no link yet\n");
 +}
 +
  static int rtl8211f_read_status(struct phy_device *phydev)
@@ -315,7 +299,7 @@ One counter more in ethtool --phy-statistics: silent_resets.
  }
  
  /* ethtool --phy-statistics: what the polls above did */
-@@ -2385,6 +2577,7 @@
+@@ -2394,6 +2585,7 @@
  	"link_up_held",
  	"link_up_unconfirmed",
  	"link_mode_corrected",
@@ -323,7 +307,7 @@ One counter more in ethtool --phy-statistics: silent_resets.
  };
  
  static int rtl8211f_get_sset_count(struct phy_device *phydev)
-@@ -2409,6 +2602,7 @@
+@@ -2418,6 +2610,7 @@
  	data[1] = priv->link_up_held;
  	data[2] = priv->link_up_unconfirmed;
  	data[3] = priv->link_mode_corrected;

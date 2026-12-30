@@ -15,13 +15,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
 #define BIT(n) (1UL << (n))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define GENMASK(h, l) (((~0UL) << (l)) & (~0UL >> (8 * sizeof(long) - 1 - (h))))
 #define FIELD_PREP(mask, value) (((value) << __builtin_ctzl(mask)) & (mask))
 #define GFP_KERNEL 0
+#define MDIO_MMD_AN 7
 #define PHY_INTERRUPT_DISABLED 0
 #define PHY_INTERRUPT_ENABLED 1
 #define PHY_ALWAYS_CALL_SUSPEND 8
@@ -34,6 +37,7 @@ typedef uint64_t u64;
 // the kernel's %pe prints an error's name: the text up to it is enough here
 #define phydev_err(p, format, ...) printf("log err " format, ##__VA_ARGS__)
 #define phydev_warn(p, format, ...) printf("log warn " format, ##__VA_ARGS__)
+#define phydev_info(p, format, ...) printf("info " format, ##__VA_ARGS__)
 #define phydev_dbg(p, ...) ((void)0)
 #define dev_err(d, ...) ((void)0)
 #define devm_kzalloc(dev, size, flags) calloc(1, size)
@@ -93,12 +97,15 @@ static int fault_at;
 static int bad_page_read, bad_page_reads = 1;   // that read of the page register, or so many running
 static unsigned int bad_page_value = 0x8000;
 static int bad_phycr1_read, bad_phycr2_read;    // that read of PHYCR1 or PHYCR2 goes wrong
+static int bad_delay_read, bad_delay_reads = 1; // that read of the two registers with the RGMII delays, or so many running
 static char bad_how = 'x';                      // x no answer, u the bits one place up, d one place down
 static unsigned int changes_itself;             // bits of PHYCR2 that a soft reset sets, and that no write clears
+static unsigned int reset_clears;               // bits of PHYCR2 that a soft reset clears; a write sets them again
 static int lost_home;                           // that write of the home page to the page register has no effect
 static int lost_delay_page;                     // the same for the page of the RGMII delays
-// bits of PHYCR1 and PHYCR2 that stay as they are, whatever is written; also at power on
-static unsigned int high1, low1, high2, low2;
+static int lost_write;                          // that write of another register has no effect
+// bits of PHYCR1, PHYCR2 and the delay registers that stay as they are, whatever is written; also at power on
+static unsigned int high1, low1, high2, low2, high_tx, low_rx;
 static bool reset_line = true, in_reset;
 static int page = HOME_PAGE;
 static u16 low[16];                     // registers 0 to 15, the same on each page
@@ -150,13 +157,14 @@ static u16 misread(u16 right)
 	}
 }
 
-static bool bad_page(void)
+// the countdown is over, for so many reads running
+static bool wrong_now(int *countdown, int *running)
 {
-	if (bad_page_read > 1) {
-		bad_page_read--;
+	if (*countdown > 1) {
+		--*countdown;
 		return false;
 	}
-	return bad_page_read && bad_page_reads && bad_page_reads--;
+	return *countdown && *running && (*running)--;
 }
 
 static int read_reg(u32 r)
@@ -172,7 +180,7 @@ static int read_reg(u32 r)
 	if (silent)
 		return 0xffff;
 	if (r == PAGE_SELECT)
-		return bad_page() ? (int)bad_page_value : page;
+		return wrong_now(&bad_page_read, &bad_page_reads) ? (int)bad_page_value : page;
 	if (r == RTL8211F_PHYCR1_REG && page == HOME_PAGE) {
 		puts("phycr1-read");
 		if (goes_wrong(&bad_phycr1_read))
@@ -181,6 +189,11 @@ static int read_reg(u32 r)
 	if (r == RTL8211F_PHYCR2_REG && page == HOME_PAGE) {
 		puts("phycr2-read");
 		if (goes_wrong(&bad_phycr2_read))
+			return misread(*cell(page, r));
+	}
+	if (page == RGMII_PAGE) {
+		puts("delay-read");
+		if (wrong_now(&bad_delay_read, &bad_delay_reads))
 			return misread(*cell(page, r));
 	}
 	return *cell(page, r);
@@ -192,6 +205,8 @@ static void stuck_bits(void)
 
 	*phycr1 = (*phycr1 | high1) & ~low1;
 	*phycr2 = (*phycr2 | high2) & ~low2;
+	*cell(RGMII_PAGE, RTL8211F_TXCR_REG) |= high_tx;
+	*cell(RGMII_PAGE, RTL8211F_RXCR_REG) &= ~low_rx;
 }
 
 static int write_reg(u32 r, u16 v)
@@ -206,11 +221,13 @@ static int write_reg(u32 r, u16 v)
 		return 0;
 	}
 	printf("write %x.%u %04x\n", page, r, v);
-	if (silent)
+	if (silent || goes_wrong(&lost_write))
 		return 0;
 	if (r == MII_BMCR && v & BMCR_RESET) {
 		v &= ~BMCR_RESET;
+		printf("soft-reset phycr2 %04x\n", *cell(HOME_PAGE, RTL8211F_PHYCR2_REG));
 		high2 |= changes_itself;
+		*cell(HOME_PAGE, RTL8211F_PHYCR2_REG) &= ~reset_clears;
 		if (reset_restores_eee)
 			*cell(HOME_PAGE, RTL8211F_PHYCR2_REG) |= PHY_EEE_BIT;
 	}
@@ -239,6 +256,8 @@ static int phy_modify(struct phy_device *p, u32 r, u16 mask, u16 set)
 }
 
 static int phy_set_bits(struct phy_device *p, u32 r, u16 set) { return phy_modify(p, r, 0, set); }
+
+static int phy_read_mmd(struct phy_device *p, int dev, u32 r) { abort(); }      // the set-up reads none
 
 // what the driver's read_page and write_page call, with the bus lock held
 #define __phy_read phy_read
@@ -316,8 +335,8 @@ static void power_on_values(void)
 	low[MII_BMCR] = BMCR_ANENABLE;
 	*cell(HOME_PAGE, RTL8211F_PHYCR1) = 0x0210 | RTL8211F_ALDPS_PLL_OFF | RTL8211F_ALDPS_ENABLE | RTL8211F_ALDPS_XTAL_OFF;
 	*cell(HOME_PAGE, RTL8211F_PHYCR2) = 0x0043 | RTL8211F_PHYCR2_PHY_EEE_ENABLE;
-	*cell(RTL8211F_RGMII_PAGE, RTL8211F_TXCR) = RTL8211F_TX_DELAY;
-	*cell(RTL8211F_RGMII_PAGE, RTL8211F_RXCR) = 0;
+	*cell(RTL8211F_RGMII_PAGE, RTL8211F_TXCR) = 0x0009 | RTL8211F_TX_DELAY;
+	*cell(RTL8211F_RGMII_PAGE, RTL8211F_RXCR) = 0x0011;
 	*cell(RTL8211F_WOL_PAGE, RTL8211F_WOL_SETTINGS_EVENTS) = 0;
 	*cell(INTERRUPT_PAGE, RTL821x_INER) = RTL8211F_INER_LINK_STATUS;
 	stuck_bits();
@@ -393,15 +412,21 @@ int main(int argc, char **argv)
 		sscanf(argv[i], "bad-page-value=%x", &bad_page_value);
 		sscanf(argv[i], "bad-phycr1=%d", &bad_phycr1_read);
 		sscanf(argv[i], "bad-phycr2=%d", &bad_phycr2_read);
+		sscanf(argv[i], "bad-delay=%d", &bad_delay_read);
+		sscanf(argv[i], "bad-delay-reads=%d", &bad_delay_reads);
 		sscanf(argv[i], "bad-how=%c", &bad_how);
 		sscanf(argv[i], "changes-itself=%x", &changes_itself);
+		sscanf(argv[i], "reset-clears=%x", &reset_clears);
 		sscanf(argv[i], "lost-home=%d", &lost_home);
 		sscanf(argv[i], "lost-delay-page=%d", &lost_delay_page);
+		sscanf(argv[i], "lost-write=%d", &lost_write);
 		sscanf(argv[i], "interface=%d", &phydev.interface);
 		sscanf(argv[i], "phycr1-high=%x", &high1);
 		sscanf(argv[i], "phycr1-low=%x", &low1);
 		sscanf(argv[i], "phycr2-high=%x", &high2);
 		sscanf(argv[i], "phycr2-low=%x", &low2);
+		sscanf(argv[i], "txcr-high=%x", &high_tx);
+		sscanf(argv[i], "rxcr-low=%x", &low_rx);
 		strcat(strcat(properties, argv[i]), " ");
 	}
 	power_on_values();

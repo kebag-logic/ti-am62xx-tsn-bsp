@@ -118,11 +118,12 @@
 #         late, treated as an unanswered read (0061); shown on a model only
 #   0064  DP83867: the training at probe (0038) writes CTRL1000 back only as two reads running gave it, without a
 #         test mode; the first attach compares the whole word; shown on a model only
-#   0065  RTL8211F: the bits of PHYCR1 and PHYCR2 that the set-up (0060) does not know stay as the reset left them,
-#         after a bad read too; shown on a model only
+#   0065  RTL8211F: PHYCR1, PHYCR2 and the two registers with the RGMII delays are noted at the reset; after the
+#         set-up (0060) each has the device tree's settings and every other bit as noted, whatever single read was
+#         bad; a repair is followed by one more software reset; shown on a model only
 #   0066  RTL8211F, polled: a value that would change the link is read again first; shown on a model only
-#   0067  RTL8211F, polled: a chip that answers no read is reset and set up again, and the RGMII delays are read
-#         back; shown on a model only
+#   0067  RTL8211F, polled: a chip that answers no read is reset and set up again; no link counts before what the
+#         kernel wrote (the offer and the role, or a forced speed) is read back; shown on a model only
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
