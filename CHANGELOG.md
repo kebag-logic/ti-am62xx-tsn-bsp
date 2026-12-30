@@ -20,6 +20,7 @@ Hosts see USB device revision 41.01 (`0x4101`).
 - A late word that shows a master/slave fault without the partner's offer of 1000 Mb/s no longer stops it either. Shown on a model.
 - Two late words still do ([which](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)).
 - At start, a missed read of the DP83867's register 9 is no longer written back. It could select a test mode of the chip ([how](docs/link-policy.md#the-training-at-probe-and-register-9)). Shown on a model.
+- An RTL8211F's RGMII delays, and each bit that its set-up may change by a bad read, are read back twice before eth0 opens ([how](docs/integrator/porting-rtl8211f.md#what-the-driver-adds)). Untested on hardware.
 
 ### Stopping the audio service
 

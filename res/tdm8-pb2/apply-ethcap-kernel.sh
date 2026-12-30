@@ -118,6 +118,9 @@
 #         late, treated as an unanswered read (0061); shown on a model only
 #   0064  DP83867: the training at probe (0038) writes CTRL1000 back only as two reads running gave it, without a
 #         test mode; the first attach compares the whole word; shown on a model only
+#   0065  RTL8211F: PHYCR1, PHYCR2 and the two registers with the RGMII delays are noted at the reset; after the
+#         set-up (0060) each has the device tree's settings and every other bit as noted, whatever single read was
+#         bad; then two software resets, as one can get lost, and one more look; shown on a model only
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

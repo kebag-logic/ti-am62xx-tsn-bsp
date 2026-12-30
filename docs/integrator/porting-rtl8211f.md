@@ -109,9 +109,9 @@ Both reset times are to be confirmed with the vendor's data sheet.
 **Connect the reset line if you can.** Without it, closing and opening eth0 does not reset the chip, and two things stay as the loader left them:
 
 - the register page: the driver takes it as the chip's own, right or wrong;
-- the spread-spectrum bits: the driver does not clear them, and with one set eth0 never opens.
+- each bit of the four set-up registers that the driver does not know.
 
-A chip that a loader never touches is not concerned. These are limits of 4.1.0, not solved in the driver.
+A chip that a loader never touches is not concerned.
 
 Leave out `interrupts`, `realtek,aldps-enable`, every `realtek,*-ssc-enable`, and all `ti,` and `kebag-logic,` properties. They are for other chips, or the build check refuses them.
 
@@ -149,6 +149,20 @@ Kernel patch [0060](../../res/tdm8-pb2/ethcap-patches/0060-realtek-rtl8211f-chec
 
 **It reads the set-up back.** EEE, ALDPS, spread spectrum and the switched-off clock output must be as the tree asks. If not, eth0 does not open.
 
+Patch [0065](../../res/tdm8-pb2/ethcap-patches/0065-realtek-rtl8211f-keep-unknown-bits.patch) adds the RGMII delays to that list: a wrong one gives CRC errors. It also makes one rule for the set-up:
+
+> **Nothing read once is believed.** A value counts if two reads running give it, of four at most. All ones is no answer, never a value.
+
+At each opening, with that rule:
+
+1. The driver notes the register page and four registers, as the reset left them: `0x18`, `0x19`, and the two with the delays, `0x11` and `0x15` on page `0xd08`.
+2. It sets the chip up. Then each of the four must have the tree's settings, and every other bit as noted. What differs is written again.
+3. It resets the chip by software and looks at all four again. Some bits of `0x19` may take effect only at such a reset.
+
+It makes two of these resets: the write that starts one can get lost, and no register shows it.
+
+Two reads that are wrong in the same way still pass. So does a lost write to the wake-up or interrupt registers, which are not read back.
+
 The chip must also be back on its register page, where the link's speed is read. The driver notes that page at each opening, after the reset.
 
 This shows the registers, not the chip's behaviour. Whether EEE stays off on the wire needs a partner that offers EEE ([first boot](#first-boot)).
@@ -163,10 +177,16 @@ The first three lines are about the ID. They differ from [the DP83867's check](.
 | `no PHY ID in 3 reads: the port stays closed` | at this opening: silence, or answers that differ |
 | `wrong device tree: …` with both IDs | at this opening: the same other ID twice running |
 | `page register not readable: nothing written` | the right ID, but no register page: no two of three reads agree, or silence |
-| `set-up not confirmed (page, EEE, …)` | the read-back differs, three times |
+| `register 0x… not readable: nothing changed` | the same for one of the four registers that the set-up changes |
+| `set-up not confirmed (page, delays, EEE, …)` | a setting did not take in three writes, or could not be read |
 | `not on its page … after the set-up` | the last step left the chip on another page |
 
-After each of the last three, this opening failed and the next one starts again.
+After each of the last four, this opening failed and the next one starts again.
+
+Two more lines are no failure: eth0 is open. Please add them to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+
+- `register 0x…: bits 0x… are not as after the reset`: a bit that the driver does not know changed, and did not change back.
+- `a soft reset changed register 0x19 from 0x… to 0x…`: what the chip does by itself at a software reset.
 
 The second line can also mean another chip that answers badly. The third can also mean an RTL8211F whose ID came shifted by a bit, twice running.
 
@@ -206,15 +226,13 @@ ip link set eth0 down && ip link set eth0 up
 
 **A bad read during the set-up** can also refuse one opening. The next one starts from a reset chip. Without a reset line, that needs a power cycle.
 
-**What the read-back cannot see** lasts until eth0 is closed and opened, on a board with a reset line:
+**What the read-back cannot see:** the register page read wrong twice alike as it is noted. eth0 opens, but EEE, ALDPS and the speed may be wrong.
 
-- a read shifted by a bit, which left a wrong value in a bit nobody names;
-- the register page read wrong twice alike as it is noted: eth0 opens, but EEE, ALDPS and the speed may be wrong;
-- a page select lost just before the RGMII delays are written: they stay unset, and the port has CRC errors.
+On a board with a reset line that lasts until eth0 is closed and opened.
 
 ## Impact of a change
 
-**What can break.** A change to patch 0060 touches RTL8211F boards only. The DP83867 has its own driver.
+**What can break.** A change to patch 0060 or 0065 touches RTL8211F boards only. The DP83867 has its own driver.
 
 **What to retest.** With a patched kernel tree as `KERNEL_DIR` and a new folder as `NEWDIR`:
 
@@ -224,4 +242,4 @@ python3 validation/pb2-tsn/test-rtl8211f.py KERNEL_DIR NEWDIR
 
 The test is a model: it shows what the driver writes, not what the chip does. Repeat the first boot steps on the board.
 
-**How to undo.** Remove patch 0060, its test and its line in `local-ci.sh`, and rebuild the kernel.
+**How to undo.** Remove patch 0065, then 0060, their test and its line in `local-ci.sh`, and rebuild the kernel.

@@ -1,0 +1,378 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: realtek: RTL8211F: each bit of the set-up is confirmed
+
+Untested on hardware: no board of this repository has an RTL8211F. Shown on
+a register model (validation/pb2-tsn/test-rtl8211f.py).
+
+The set-up reads PHYCR1, PHYCR2 and the two registers with the RGMII
+delays, changes a few bits and writes the word back. On a bit-banged MDIO
+bus a read can be all ones, or shifted by a bit, without an error, and a
+write can get lost. Then other bits of the register change too, or none.
+The read-back (0060) compared only the bits that the set-up writes, not the
+delays, and believed one right read out of three. So the port could open
+with a wrong bit.
+
+One rule for the set-up from here on, in rtl8211f_sure(): nothing read once
+is believed. A value counts if two reads running give it, of four at most.
+All ones is a read that the chip did not answer, never a value. The ID has
+its own check (0060), and phylib's reads are phylib's.
+
+Now, at each attach:
+
+- Before the first change the driver notes the page and the four registers,
+  as the reset left them. If one is not readable the attach fails, with
+  nothing changed.
+- After mainline's set-up each register has to hold what the device tree
+  asks for, and in every other bit what was noted. What differs is written,
+  three times at most, and read again.
+- Then the chip gets a soft reset, always, with all bits right, and all
+  four are looked at again. PHYCR2 may take effect at a soft reset only:
+  mainline makes one after it switched the clock output off, and may have
+  made it with another bit wrong. What the reset changes in PHYCR2 goes to
+  the log.
+- It is two soft resets, 13 to 50 ms more. The write that starts one can
+  get lost, and no register shows it.
+- A setting that does not take fails the attach. Another bit that stays
+  different is named in the log and refuses nothing: the chip may change it
+  by itself, and no public source says which it does.
+
+What stays:
+
+- Two reads running that are wrong in the same way are taken for the value.
+- A page select that gets lost sends mainline's next write to the same
+  register of another page. The attach then fails, or repairs the right
+  one; the other one stays changed until the next reset.
+- The writes that switch the wake-up events and the interrupt sources off
+  are not read back.
+---
+--- a/drivers/net/phy/realtek/realtek_main.c
++++ b/drivers/net/phy/realtek/realtek_main.c
+@@ -341,6 +341,7 @@
+ 	bool id_right;		/* the chip gave an RTL8211F's ID */
+ 	bool page_known;	/* page is its page select after the reset */
+ 	u16 page;
++	u16 after_reset[4];	/* of each register in rtl8211f_kept */
+ 	bool pme_off;		/* the wake-up events are disabled */
+ };
+ 
+@@ -762,41 +763,82 @@
+ 	return (u32)high << 16 | low;
+ }
+ 
+-/* The page the chip is on after its reset, before the first paged access of
+- * each attach: two equal ones of three reads. Without a reset line it is the
+- * page that a loader, or the last use, left.
++/* A register on @page, or with 0 on the page that the chip is on after a reset */
++static int rtl8211f_read_at(struct phy_device *phydev, int page, u32 reg)
++{
++	return page ? phy_read_paged(phydev, page, reg) : phy_read(phydev, reg);
++}
++
++/* The set-up's rule: nothing read once is believed. The register's bits in @mask
++ * that two reads running give alike, of four reads; -EIO if none do. All ones is
++ * a read that the chip did not answer, never a value. The ID has its own check.
+  */
+-static int rtl8211f_note_page(struct phy_device *phydev)
++static int rtl8211f_sure(struct phy_device *phydev, int page, u32 reg, u16 mask)
+ {
+-	struct rtl821x_priv *priv = phydev->priv;
+-	int page = phy_read(phydev, RTL821x_PAGE_SELECT);
+-	int again = phy_read(phydev, RTL821x_PAGE_SELECT);
+-	int third;
+-
+-	if (page != again) {
+-		third = phy_read(phydev, RTL821x_PAGE_SELECT);
+-		page = third == page || third == again ? third : -EIO;
+-	}
+-	priv->page_known = page >= 0 && page != 0xffff;
+-	if (!priv->page_known) {
+-		phydev_err(phydev, "page register not readable: nothing written\n");
+-		return -EIO;
++	int i, value, last = -EIO;
++
++	for (i = 0; i <= RTL8211F_READS; i++) {
++		value = rtl8211f_read_at(phydev, page, reg);
++		if (value == 0xffff)
++			value = -EIO;
++		if (value >= 0 && last >= 0 && !((value ^ last) & mask))
++			return value & mask;
++		last = value;
+ 	}
+-	priv->page = page;
+-	return 0;
++	return -EIO;
+ }
+ 
+-/* Whether the chip is on that page, which a lost write can prevent. One bad
+- * read is asked again.
+- */
++/* Whether the chip is on its page, which a lost write can prevent */
+ static int rtl8211f_check_page(struct phy_device *phydev)
+ {
+ 	struct rtl821x_priv *priv = phydev->priv;
+ 
+-	if (phy_read(phydev, RTL821x_PAGE_SELECT) == priv->page ||
+-	    phy_read(phydev, RTL821x_PAGE_SELECT) == priv->page)
+-		return 0;
+-	return -EIO;
++	return rtl8211f_sure(phydev, 0, RTL821x_PAGE_SELECT, 0xffff) ==
++	       priv->page ? 0 : -EIO;
++}
++
++/* The registers that the set-up changes in part. It reads each once before it
++ * writes it, and one bad read there changes any other bit.
++ */
++static const struct {
++	u16 page;
++	u8 reg;
++} rtl8211f_kept[] = {
++	{ 0, RTL8211F_PHYCR1 },
++	{ 0, RTL8211F_PHYCR2 },
++	{ RTL8211F_RGMII_PAGE, RTL8211F_TXCR },
++	{ RTL8211F_RGMII_PAGE, RTL8211F_RXCR },
++};
++
++/* What the reset left, before the first change of each attach: the page the
++ * chip is on, and the registers above. Without a reset line it is what a loader,
++ * or the last use, left.
++ */
++static int rtl8211f_note_reset_values(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++	int i, value;
++
++	value = rtl8211f_sure(phydev, 0, RTL821x_PAGE_SELECT, 0xffff);
++	priv->page_known = value >= 0;
++	if (!priv->page_known) {
++		phydev_err(phydev, "page register not readable: nothing written\n");
++		return value;
++	}
++	priv->page = value;
++
++	for (i = 0; i < ARRAY_SIZE(rtl8211f_kept); i++) {
++		value = rtl8211f_sure(phydev, rtl8211f_kept[i].page,
++				      rtl8211f_kept[i].reg, 0xffff);
++		if (value < 0) {
++			phydev_err(phydev, "register 0x%x not readable: nothing changed\n",
++				   rtl8211f_kept[i].reg);
++			return value;
++		}
++		priv->after_reset[i] = value;
++	}
++	/* the last two are on another page: back from there? */
++	return rtl8211f_check_page(phydev);
+ }
+ 
+ /* phylib asks for the page before each paged access, and selects it again
+@@ -1453,77 +1495,147 @@
+ #define RTL8211F_ALDPS	(RTL8211F_ALDPS_PLL_OFF | RTL8211F_ALDPS_ENABLE | \
+ 			 RTL8211F_ALDPS_XTAL_OFF)
+ 
+-/* The chip's own power saving off, for an audio port: its autonomous EEE, and
+- * ALDPS unless the device tree asks for it. No public source says whether the
+- * EEE bit needs a soft reset, or whether a soft reset restores it: so reset
+- * after a change, then clear it again. That covers either, not both at once.
++/* The bits of @reg that the set-up writes, and in @value how they must be: the
++ * delays, spread spectrum and clock output of the device tree, and the chip's
++ * own power saving off, for an audio port. That is its autonomous EEE, and ALDPS
++ * unless the device tree asks for it.
+  */
+-static int rtl8211f_power_saving_off(struct phy_device *phydev)
++static u16 rtl8211f_settings(struct phy_device *phydev, u32 reg, u16 *value)
+ {
+ 	struct rtl821x_priv *priv = phydev->priv;
+-	int ret;
++	bool id = phydev->interface == PHY_INTERFACE_MODE_RGMII_ID;
++	u16 bits;
+ 
+-	ret = phy_modify_changed(phydev, RTL8211F_PHYCR2,
+-				 RTL8211F_PHYCR2_PHY_EEE_ENABLE, 0);
+-	if (ret > 0)
+-		ret = genphy_soft_reset(phydev);
+-	if (ret < 0)
+-		return ret;
+-
+-	ret = rtl8211f_disable_autonomous_eee(phydev);
+-	if (ret < 0 || priv->enable_aldps)
+-		return ret;
+-	return phy_modify(phydev, RTL8211F_PHYCR1, RTL8211F_ALDPS, 0);
++	*value = 0;
++	switch (reg) {
++	case RTL8211F_PHYCR1:
++		if (priv->enable_aldps)
++			*value = RTL8211F_ALDPS;
++		return RTL8211F_ALDPS;
++	case RTL8211F_PHYCR2:
++		bits = RTL8211F_PHYCR2_PHY_EEE_ENABLE |
++		       RTL8211F_SYSCLK_SSC_EN | RTL8211F_CLKOUT_SSC_EN;
++		if (priv->enable_sysclk_ssc)
++			*value |= RTL8211F_SYSCLK_SSC_EN;
++		if (priv->enable_clkout_ssc) {
++			bits |= RTL8211F_CLKOUT_SSC_CAP;
++			*value |= RTL8211F_CLKOUT_SSC_EN |
++				  RTL8211F_CLKOUT_SSC_CAP;
++		}
++		if (priv->disable_clk_out)
++			bits |= RTL8211F_CLKOUT_EN;
++		return bits;
++	case RTL8211F_TXCR:
++		if (id || phydev->interface == PHY_INTERFACE_MODE_RGMII_TXID)
++			*value = RTL8211F_TX_DELAY;
++		return phy_interface_is_rgmii(phydev) ? RTL8211F_TX_DELAY : 0;
++	case RTL8211F_RXCR:
++		if (id || phydev->interface == PHY_INTERFACE_MODE_RGMII_RXID)
++			*value = RTL8211F_RX_DELAY;
++		return phy_interface_is_rgmii(phydev) ? RTL8211F_RX_DELAY : 0;
++	}
++	return 0;
+ }
+ 
+-/* Whether PHYCR1 and PHYCR2 are as the device tree asks, each known bit. A
+- * bit-banged write reports no error, and a bad read before a write puts wrong
+- * bits into it. The page comes first: on a wrong one, these are two other
+- * registers. PHYCR2's CLKOUT_SSC_CAP is left out: no public source gives its
+- * value after a reset.
++/* Brings rtl8211f_kept[@i] to its settings, and each other bit to what the reset
++ * left, and reads it back: a bit-banged write reports no error.
++ *
++ * A setting that does not take is an error. Another bit is not: the chip may
++ * change it by itself, and no public source says which. @last names it.
+  */
+-static int rtl8211f_check_set_up(struct phy_device *phydev)
++static int rtl8211f_settle(struct phy_device *phydev, int i, bool last)
+ {
+ 	struct rtl821x_priv *priv = phydev->priv;
+-	u16 known = RTL8211F_PHYCR2_PHY_EEE_ENABLE | RTL8211F_SYSCLK_SSC_EN |
+-		    RTL8211F_CLKOUT_SSC_EN;
+-	u16 want = 0;
+-	int ret;
++	int page = rtl8211f_kept[i].page;
++	u32 reg = rtl8211f_kept[i].reg;
++	u16 value, bits = rtl8211f_settings(phydev, reg, &value);
++	u16 want = (priv->after_reset[i] & ~bits) | value, wrong;
++	int ret, writes = 0;
++
++	for (;;) {
++		ret = rtl8211f_sure(phydev, page, reg, 0xffff);
++		if (ret < 0)
++			return ret;
++		wrong = ret ^ want;
++		if (!wrong || writes++ == RTL8211F_READS)
++			break;
++		ret = page ? phy_write_paged(phydev, page, reg, want) :
++			     phy_write(phydev, reg, want);
++		if (ret < 0)
++			return ret;
++	}
++	if (wrong & bits)
++		return -EIO;
++	if (wrong && last)
++		phydev_warn(phydev, "register 0x%x: bits 0x%04x are not as after the reset\n",
++			    reg, wrong);
++	return 0;
++}
++
++/* The page comes first: on a wrong one, these are other registers. */
++static int rtl8211f_settle_all(struct phy_device *phydev, bool last)
++{
++	int i, ret;
+ 
+ 	ret = rtl8211f_check_page(phydev);
++	for (i = 0; !ret && i < ARRAY_SIZE(rtl8211f_kept); i++)
++		ret = rtl8211f_settle(phydev, i, last);
++	return ret;
++}
++
++/* Two soft resets: a write that starts one can get lost, and nothing shows it.
++ * What they change in PHYCR2 goes to the log.
++ */
++static int rtl8211f_soft_reset(struct phy_device *phydev)
++{
++	int before, after, ret;
++
++	before = rtl8211f_sure(phydev, 0, RTL8211F_PHYCR2, 0xffff);
++	ret = genphy_soft_reset(phydev);
++	if (!ret)
++		ret = genphy_soft_reset(phydev);
+ 	if (ret)
+ 		return ret;
+-
+-	if (priv->disable_clk_out)
+-		known |= RTL8211F_CLKOUT_EN;
+-	if (priv->enable_sysclk_ssc)
+-		want |= RTL8211F_SYSCLK_SSC_EN;
+-	if (priv->enable_clkout_ssc)
+-		want |= RTL8211F_CLKOUT_SSC_EN;
+-	ret = phy_read(phydev, RTL8211F_PHYCR2);
+-	if (ret < 0 || (ret & known) != want)
+-		return ret < 0 ? ret : -EIO;
+-
+-	want = priv->enable_aldps ? RTL8211F_ALDPS : 0;
+-	ret = phy_read(phydev, RTL8211F_PHYCR1);
+-	if (ret < 0 || (ret & RTL8211F_ALDPS) != want)
+-		return ret < 0 ? ret : -EIO;
++	after = rtl8211f_sure(phydev, 0, RTL8211F_PHYCR2, 0xffff);
++	if (before < 0 || after < 0)
++		return -EIO;
++	if (before != after)
++		phydev_info(phydev, "a soft reset changed register 0x%x from 0x%04x to 0x%04x\n",
++			    RTL8211F_PHYCR2, before, after);
+ 	return 0;
+ }
+ 
++/* The registers may take effect at a soft reset only, as mainline's own resets
++ * after a write to PHYCR2 suggest. So first every bit is right, then comes the
++ * reset, then they are looked at again: it may restore the EEE bit. No public
++ * source says what this chip does. One that does both, EEE off at a reset only
++ * and on again after it, is not covered.
++ */
++static int rtl8211f_settle_set_up(struct phy_device *phydev)
++{
++	int ret;
++
++	ret = rtl8211f_settle_all(phydev, false);
++	if (!ret)
++		ret = rtl8211f_soft_reset(phydev);
++	if (!ret)
++		ret = rtl8211f_settle_all(phydev, true);
++	return ret;
++}
++
+ /* The RTL8211F's config_init, phylib's first call at an attach. */
+ static int rtl8211f_checked_config_init(struct phy_device *phydev)
+ {
+ 	struct rtl821x_priv *priv = phydev->priv;
+-	int ret, i;
+ 	u32 other;
++	int ret;
+ 
+ 	if (!priv->id_right) {
+ 		other = rtl8211f_check_id(phydev);
+ 		if (!priv->id_right)
+ 			return rtl8211f_refuse(phydev, other);
+ 	}
+-	ret = rtl8211f_note_page(phydev);
++	ret = rtl8211f_note_reset_values(phydev);
+ 	if (ret)
+ 		return ret;
+ 	ret = rtl8211f_disable_pme(phydev);
+@@ -1534,17 +1646,9 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = rtl8211f_power_saving_off(phydev);
+-	if (!ret) {
+-		/* a wrong set-up stays wrong, a bad read does not */
+-		for (i = 0; i < RTL8211F_READS; i++) {
+-			ret = rtl8211f_check_set_up(phydev);
+-			if (!ret)
+-				break;
+-		}
+-	}
++	ret = rtl8211f_settle_set_up(phydev);
+ 	if (ret)
+-		phydev_err(phydev, "set-up not confirmed (page, EEE, ALDPS, spread spectrum, clock output): %pe\n",
++		phydev_err(phydev, "set-up not confirmed (page, delays, EEE, ALDPS, spread spectrum, clock output): %pe\n",
+ 			   ERR_PTR(ret));
+ 	return ret;
+ }
