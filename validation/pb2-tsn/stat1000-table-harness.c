@@ -124,7 +124,9 @@ static enum verdict verdict(int word)
 		return BUS_ERROR;
 	if (word < 32768)                       // the fault bit is the highest of the 16
 		return GOOD;
-	return word / 256 % 4 ? NO_ANSWER : REAL_FAULT;         // the two reserved bits, 9 and 8, are 0 in every answer
+	if (word / 256 % 4)                     // the two reserved bits, 9 and 8, are 0 in every answer
+		return NO_ANSWER;
+	return word / 1024 % 4 ? REAL_FAULT : NO_ANSWER;        // no fault without the partner's offer, bits 11 and 10
 }
 
 static struct outcome expected(int first, int second, int lpa)
@@ -163,7 +165,8 @@ static struct outcome expected(int first, int second, int lpa)
 
 int main(void)
 {
-	static const int some[] = {0, 0x3c00, 0x7800, 0x8000, 0xbc00, 0x8001, 0x8100, 0x8200, 0xfffe, 0xffff, -EIO};
+	static const int some[] = {0, 0x3c00, 0x7800, 0x8000, 0xbc00, 0x8001, 0x8400, 0x8800, 0xf001, 0xf801, 0x8100, 0x8200,
+				   0xfffe, 0xffff, -EIO};
 	static const int partner[] = {0, 0x4441, 0xffff, -EIO};
 	enum { ALL_SET = 7 };
 	unsigned long n = 0;

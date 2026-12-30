@@ -1,0 +1,68 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: a master/slave fault needs the partner's offer
+
+Read in the code and shown on a model, not seen on a board.
+
+On a polled PHY dp83867_read_lpa takes bit 15 of STAT1000 for a failed
+choice of master and slave, and phylib then stops the PHY until the port is
+closed and opened. 0xffff, and a word with a reserved bit set, are known as
+bad reads.
+
+A word read one bit late can have bit 15 set and no reserved bit:
+
+- This PHY is master, so bit 14 moves up: 0x7800 reads as 0xf001. So does
+  every word of a master with fewer than 128 idle errors.
+- The extra clock edge falls in the register address. Then another register
+  answers, one bit late, whatever this PHY's role: register 13 as an MMD
+  access left it, 0x401f, as 0x803f, or LPA of a partner without 100 Mb/s,
+  0xc001, as 0x8003.
+
+But the two PHYs choose master and slave only once both have offered
+1000BASE-T. So a real fault comes with bit 11 or 10 set, the offer of the
+partner of 1000 Mb/s full or half duplex. Without either the word is now a
+bad read: STAT1000 is read once more, the link is held down for the poll,
+and the next one reads everything again.
+
+If a PHY should report a fault without the partner's offer, the link is
+held down at each poll, counted in link_up_fault_unread, and comes up once
+the fault is over. It has no link then either way.
+
+What stays: this PHY is master, and the partner also offers 1000 Mb/s half
+duplex, so 0x7c00 reads as 0xf801. Nothing in that word shows that it is
+wrong. It stops the PHY, as in mainline.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -861,12 +861,16 @@
+ #define DP83867_STAT1000_RESERVED	GENMASK(9, 8)
+ 
+ /* Whether a STAT1000 value with the master/slave fault bit is no answer
+- * (0xffff) or misread: no such value has the reserved bits set
++ * (0xffff) or misread. No such value has the reserved bits set. And the two PHYs
++ * choose master and slave only once both have offered 1000BASE-T, so a fault
++ * without such an offer of the partner is a misread too: this PHY as master,
++ * 0x7800, reads as 0xf001 one bit late.
+  */
+ static bool dp83867_stat1000_unread(int stat)
+ {
+ 	return stat >= 0 && stat & LPA_1000MSFAIL &&
+-	       stat & DP83867_STAT1000_RESERVED;
++	       (stat & DP83867_STAT1000_RESERVED ||
++		!(stat & (LPA_1000FULL | LPA_1000HALF)));
+ }
+ 
+ /* genphy_read_lpa of a polled PHY, which does not take an unanswered read of
+@@ -875,9 +879,10 @@
+  *
+  * A read clears the fault bit (SNLS484J table 8-11). So the first readable
+  * value decides: with the bit it is a fault, whatever a later read shows. A word
+- * read one bit late can look like that too, if this PHY is master: 0x7c00 reads
+- * as 0xf801. It stops the PHY, as in phylib. After an unread value the link is
+- * held down for this poll, and the next one reads everything again.
++ * read one bit late can still look like that, if this PHY is master and the
++ * partner also offers 1000 Mb/s half duplex: 0x7c00 reads as 0xf801. It stops
++ * the PHY, as in phylib. After an unread value the link is held down for this
++ * poll, and the next one reads everything again.
+  *
+  * Returns 1 for a held link.
+  */

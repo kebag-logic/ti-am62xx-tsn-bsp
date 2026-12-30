@@ -275,8 +275,22 @@ A full check is any poll that does not find the link up before and after. A miss
 So a polled DP83867 reads STAT1000 in its own driver (ethcap patch 0061). A read clears bit 15, so the first readable value decides:
 
 - With bit 15 set it is a real fault, and the PHY stops as before. `dmesg` says `Master/Slave resolution failed`, then a warning with `returned: -67`.
-- A word read one bit late can look like a real fault too, if the board is master (`0x7c00` reads as `0xf801`). It stops the PHY as in 4.1.0.
 - `0xffff`, or a reserved bit set beside bit 15, is no answer. The driver reads once more. Unless that shows a real fault, the link is held down for this poll.
+- Bit 15 without the partner's offer of 1000 Mb/s (bits 11 and 10) is treated the same way (ethcap patch 0063). See below.
+
+A word read one bit late can have bit 15 set, and nothing in the reserved bits:
+
+| Read | Late, it looks like | Why |
+|---|---|---|
+| `0x7800`, this board is master | `0xf001` | bit 14, the role, moves into bit 15 |
+| register 13 instead of 10, `0x401f` | `0x803f` | the extra clock edge fell in the register address |
+| register 5 instead of 10, `0xc001` | `0x8003` | the same, with a partner that offers no 100 Mb/s |
+
+The PHYs choose master and slave only once both have offered 1000 Mb/s. So a fault without the partner's offer is a bad read.
+
+**What stays:** this board is master and its partner also offers 1000 Mb/s half duplex. Then `0x7c00` reads as `0xf801`, and nothing in the word shows that it is wrong.
+
+It stops the PHY, as in 4.1.0. Close and open eth0.
 
 A held poll reports no speed, duplex or role. The next one, a second later, reads everything again. The link comes back once these reads are good.
 

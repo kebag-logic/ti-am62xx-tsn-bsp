@@ -87,6 +87,7 @@ read again, checked against that PHYSTS. Checks:
   reads everything again. Normal successful polls are unchanged. A valid fault skips the diagnostic CTRL1000 read. An
   unreadable word adds one retry. A fault or error on retry propagates, otherwise the driver holds the link down.
   stat1000_table.py gives the driver's function every value at both reads, and compares it with genphy_read_lpa.
+- 0063: a fault bit without the partner's offer of 1000 Mb/s, bits 11 and 10, is no fault but a word read one bit late.
 
 Fixtures are retained in WORKDIR.
 """
@@ -108,9 +109,9 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
 patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch'))
-           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059', '0061')]
+           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059', '0061', '0063')]
 assert all(len(p) == 1 for p in patches), \
-    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058, 0059 and 0061 patch expected, found {patches}'
+    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058, 0059, 0061 and 0063 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -155,8 +156,10 @@ for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
 # 0059, the ID check before all this, has its own test: test-dp83867-id-check.py
-drv_0059, _, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+drv_0061, drv_0059, _, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
 GATE_AUTONEG = 'phydev->autoneg == AUTONEG_ENABLE'
+OFFER = '!(stat & (LPA_1000FULL | LPA_1000HALF))'
+assert OFFER in drv and OFFER not in drv_0061, 'the tree has no 0063'
 assert 'dp83867_read_lpa' in drv and 'dp83867_read_lpa' not in drv_0059, 'the tree has no 0061'
 assert GATE_AUTONEG not in body(drv, 'static bool dp83867_int_poll_gated(') and \
     GATE_AUTONEG in body(drv_0057, 'static bool dp83867_int_poll_gated('), 'the tree has no 0058'
@@ -487,11 +490,16 @@ NOT_ANSWERED = {                                 # polls that the link is held d
     'link back, STAT1000 #2 0xffff': 1, 'link back at 1000, STAT1000 #2 0xffff': 1,
     'link back, STAT1000 #2 and #3 0xffff': 1, 'link back, STAT1000 #2 and #3 0xffff at 3 polls': 3,
     'link back, all three STAT1000 0xffff': 1, 'link back, STAT1000 #2 misread as 0xfffe': 1,
-    'link back, STAT1000 #2 0xffff, #3 0xfffe': 1, DROP: 1, CABLE_OUT: 1}
+    'link back, STAT1000 #2 0xffff, #3 0xfffe': 1, DROP: 1, CABLE_OUT: 1,
+    'link back, STAT1000 #2 0xf001 (0x7800 a bit late)': 1, 'link back, STAT1000 #2 0xffff, #3 0xf001': 1,
+    'link back, STAT1000 #2 0x803f (register 13 a bit late)': 1, 'link back, STAT1000 #2 0x8003 (LPA a bit late)': 1,
+    "link back, a fault without the partner's offer at 3 polls": 3}
 STOPPED = {                                      # the error that stops the PHY
     'link back, STAT1000 #2 -EIO': -5, 'link back, STAT1000 #2 0xffff, #3 -EIO': -5,
     'link back, a real master/slave fault, cleared by its read': -67, 'link back, STAT1000 #1 0xffff, #2 a real fault': -67,
-    'link back, a real fault with one idle error': -67, 'link back, STAT1000 #2 0xffff, #3 a real fault': -67,
+    'link back, a real fault with one idle error': -67, 'link back, a real fault, the partner offers 1000 half only': -67,
+    'link back, STAT1000 #2 0xf801 (0x7c00 a bit late)': -67,       # the limit
+    'link back, STAT1000 #2 0xffff, #3 a real fault': -67,
     'link back, STAT1000 #2 0xffff, with an interrupt': -67}
 SPEED_UNKNOWN, DUPLEX_UNKNOWN, ROLE_UNKNOWN = '-1', '255', '1'
 
@@ -548,7 +556,8 @@ assert stopped_log['errors'] == 1 and 'Master/Slave resolution failed, STAT1000 
 print(f'PASS dp83867: STAT1000 not answered or misread: held down for that poll, no mode or role shown, the next one reads '
       f'again, counted (link_up_fault_unread), {len(NOT_ANSWERED)} cases, with and without the pin; without 0061 the PHY '
       'stops. A real fault, also one that its read clears, a read error and an interrupt-driven PHY: as without it')
-UNREAD = '\treturn stat >= 0 && stat & LPA_1000MSFAIL &&\n\t       stat & DP83867_STAT1000_RESERVED;\n'
+UNREAD = ('\treturn stat >= 0 && stat & LPA_1000MSFAIL &&\n\t       (stat & DP83867_STAT1000_RESERVED ||\n'
+          '\t\t!(stat & (LPA_1000FULL | LPA_1000HALF)));\n')
 AGAIN = '\t\theld = true;\n\t\tstat = phy_read(phydev, MII_STAT1000);\n'
 FAILED = '\tif (stat & LPA_1000MSFAIL && !dp83867_stat1000_unread(stat)) {\n'
 POLLED = '\t      dp83867_genphy_read_status(phydev, status) :\n\t      genphy_read_status(phydev);\n'
@@ -558,6 +567,8 @@ for number, (what, old, new, fails) in enumerate((
         ('the second value decides', '\tif (dp83867_stat1000_unread(stat)) {\n', '\tif (stat >= 0 && stat & LPA_1000MSFAIL) {\n',
          'cleared by its read'),
         ('the reserved bits not looked at', UNREAD, '\treturn stat == 0xffff;\n', 'misread as 0xfffe'),
+        ("the partner's offer not looked at", UNREAD, UNREAD.replace(OFFER, 'false'), '0xf001 (0x7800 a bit late)'),
+        ('1000 half duplex not taken for an offer', UNREAD, UNREAD.replace(' | LPA_1000HALF', ''), '1000 half only'),
         ('a fault only as 0x8000', FAILED, '\tif (stat == LPA_1000MSFAIL) {\n', 'cleared by its read'),
         ('a fault only without idle errors', FAILED, FAILED.replace('stat & LPA_1000MSFAIL &&', '(stat & 0x80ff) == LPA_1000MSFAIL &&'),
          'one idle error'),
@@ -596,6 +607,8 @@ CONVERTED = 'mod_linkmode_lpa_t(phydev->lp_advertising, '
 for number, (what, old, new) in enumerate((
         ('only reserved bit 8 looked at', 'GENMASK(9, 8)', 'GENMASK(8, 8)'),
         ('only reserved bit 9 looked at', 'GENMASK(9, 8)', 'GENMASK(9, 9)'),
+        ('only the offer of 1000 full looked at', OFFER, '!(stat & LPA_1000FULL)'),
+        ('only the offer of 1000 half looked at', OFFER, '!(stat & LPA_1000HALF)'),
         ('a fault with idle errors on the second read missed', SECOND,
          SECOND + '\t\tif (stat >= 0 && stat & 0xff)\n\t\t\tstat = 0xffff;\n'),
         ("the partner's LPA lost", f'mii_lpa_{CONVERTED}lpa)', f'mii_lpa_{CONVERTED}0)'),

@@ -17,6 +17,7 @@ Hosts see USB device revision 41.01 (`0x4101`).
 ### Ethernet link and PHY
 
 - One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
+- A late word that looks like a master/slave fault no longer stops it either, unless the partner also offers 1000 Mb/s half duplex. Shown on a model.
 
 ### Stopping the audio service
 
