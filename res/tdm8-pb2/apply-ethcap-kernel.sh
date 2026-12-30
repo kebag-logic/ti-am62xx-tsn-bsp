@@ -114,6 +114,10 @@
 #   0062  am65-cpts, from mainline, unchanged (c2a95c9fdb1f, merged after 7.4: 7.4 does not have it): a wait after
 #         each timestamp taken from the queue, so that "is there another" is asked once the answer is valid; drop it
 #         with a kernel that has it
+#   0063  DP83867, polled: a master/slave fault without the partner's offer of 1000 Mb/s is a word read one bit
+#         late, treated as an unanswered read (0061); shown on a model only
+#   0064  DP83867: the training at probe (0038) writes CTRL1000 back only as two reads running gave it, without a
+#         test mode; the first attach compares the whole word; shown on a model only
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
