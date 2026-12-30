@@ -40,8 +40,14 @@ model = """
 #define DP83867_DSP_FFE_CFG 12
 #define usleep_range(a,b) ((void)0)
 #define phydev_info(...) ((void)0)
-struct dp83867_private { bool boot_training; int port_mirroring; };
+#define DP83867_CFG3_INT_OE 0x80
+/* int_gpio and int_output stay 0: the model's INT/PWDN pin is not wired, so a reset does nothing about it */
+struct dp83867_private {
+    bool boot_training, int_armed, int_released, int_output; int port_mirroring; void *int_gpio;
+};
 struct phy_device { struct dp83867_private *priv; };
+static int dp83867_int_output_set(struct phy_device *p,int cfg3){assert(!"INT/PWDN is not this test's");return -1;}
+static int dp83867_int_output_powerup(struct phy_device *p){assert(!"INT/PWDN is not this test's");return -1;}
 static int reg[32], eee=6, resets, trains, fail_eee;
 static int phy_read(struct phy_device *p,int r){return reg[r];}
 static int phy_write(struct phy_device *p,int r,int v){
