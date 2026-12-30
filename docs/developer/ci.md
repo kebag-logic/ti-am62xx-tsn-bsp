@@ -142,7 +142,7 @@ No image is built: a release build takes Buildroot an hour, and [the container](
 
 **Level: developer.** In one job, `make check` had come to more than its 30 minutes on a busy host. So it is cut in parts.
 
-A job has 45 minutes now, as slow package servers alone have once taken 17.
+A job of `make-check` has 45 minutes now, as slow package servers alone have once taken 17. The jobs `timing` and `qemu-smoke` keep their 30.
 
 ```mermaid
 flowchart LR
@@ -196,6 +196,8 @@ Each job runs it before its part, so a part missing from `checks.yml` is reporte
 It fails on a check or test target, or on a file with a test's name, that it does not reach. It takes 10 s.
 
 A C test counts as run where a recipe or a script starts its program. To build it is not enough, and a name in a comment does not count.
+
+It does not look for tests in Go or C++, nor for a test whose name does not say so.
 
 **How to modify.** Add your test to a part. If CI cannot run it, name it in `LEFT_OUT` with the reason: a board, a tool that CI does not have.
 

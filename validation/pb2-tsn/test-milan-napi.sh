@@ -47,12 +47,12 @@ bad() { echo "  FAIL  $*"; FAILS=$((FAILS + 1)); }
 
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -o "$T/milan-napi" "$SRC/napi_list.c" || exit 1
 # the probe borrows milan-napi's NAPI_GET (napi_pid); without it, the rows are still judged
-if cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-function -I"$SRC" -o "$T/napi-get" "$HERE/test-milan-napi-get.c" 2> "$T/cc"; then
+if cc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-function -I"$SRC" -o "$T/test-milan-napi-get" "$HERE/test-milan-napi-get.c" 2> "$T/cc"; then
 	probe=yes
 else
 	probe=no
 	bad "milan-napi has no NAPI_GET by ID: the probe does not build ($(grep -m1 error "$T/cc"))"
-	printf '#!/bin/sh\n' > "$T/napi-get" && chmod +x "$T/napi-get"
+	printf '#!/bin/sh\n' > "$T/test-milan-napi-get" && chmod +x "$T/test-milan-napi-get"
 fi
 # ETHTOOL_SGRO (0x2c) through SIOCETHTOOL (0x8946): GRO on, without ethtool
 cat > "$T/gro.py" << 'PY'
@@ -76,7 +76,7 @@ for d in /proc/[0-9]*; do
 	c=\$(cat "\$d/comm" 2>/dev/null) || continue
 	case "\$c" in napi/$VA-*) echo "\${d#/proc/} \${c#napi/$VA-}" >> "$T/threads"; ids="\$ids \${c#napi/$VA-}" ;; esac
 done
-"$T/napi-get" \$ids 4000000 > "$T/get"
+"$T/test-milan-napi-get" \$ids 4000000 > "$T/get"
 INSIDE
 # avb-irq.sh napi on real sysfs and procfs: VC starts with threaded NAPI off,
 # VD (GRO, so it has NAPIs) with it on

@@ -7,7 +7,7 @@ stop building, or guard nothing, for months. So this test starts from that list 
 the make targets with the targets they need, and the scripts that a script or a recipe starts. A C test is run where a
 recipe or a script starts its program, one of its builds: to build it is not enough. What is not reached is a fault:
 
-- a check or test target of one of the tree's Makefiles;
+- a check or test target of one of the tree's Makefiles, but the root's: its targets call tools/local-ci.sh;
 - a file whose name says that it is a test (TEST_NAME), or a script of milan-linux that runs one (run-*.sh).
 
 It reads names, not what a script does with them: a name in a comment or in a docstring does not count, one in a message
@@ -99,10 +99,9 @@ def without_comments(text):
 
 
 def as_run(needs, recipe):
-    """The recipe with what it needs written out, and without the names of what it builds."""
+    """The recipe with what it needs written out."""
     first = needs.split()[0] if needs.split() else ''
-    recipe = recipe.replace('$<', first).replace('$^', needs)
-    return re.sub(r'-o \S+', '', recipe)
+    return recipe.replace('$<', first).replace('$^', needs)
 
 
 @functools.cache
@@ -133,15 +132,15 @@ class Reader:
         self.makefiles = {name.rpartition('/')[0] for name in files if re.search(r'(^|/)Makefile$', name)}
         self.seen, self.todo = set(), []
 
-    def read(self, text, folder='.', in_make=False):
-        """Adds what TEXT names, a script of FOLDER or a recipe of its Makefile."""
-        for path in re.findall(r'[\w./-]+\.(?:py|sh|c)\b', text):
-            # a recipe names a C file to build it: its program counts, below
-            if not (in_make and path.endswith('.c')):
-                self.todo.extend(self.meant(path, folder))
+    def read(self, text, folder='.'):
+        """Adds what TEXT names, a script of FOLDER or a recipe of its Makefile. A C file is named to build it, and
+        after -o stands what is built: the program counts where it is started."""
+        text = re.sub(r'\s-o \S+', ' ', text.replace('\\\n', ' '))
+        for path in re.findall(r'[\w./-]+\.(?:py|sh)\b', text):
+            self.todo.extend(self.meant(path, folder))
         for program in PROGRAM.findall(text):
             self.todo.extend(self.source(program))
-        for line in text.replace('\\\n', ' ').splitlines():
+        for line in text.splitlines():
             for args in re.findall(r'(?:\bmake|\$\(MAKE\)) ([^;&|]*)', line):
                 other = re.search(r'-C (\S+)', args)
                 where = self.make_folder(other[1].strip('"'), folder) if other else folder
@@ -179,7 +178,7 @@ class Reader:
             folder, _, target = node.rpartition(': ')
             if folder:
                 needs, recipe = make_rules(folder).get(target, ('', ''))
-                self.read(as_run(needs, recipe), folder, in_make=True)
+                self.read(as_run(needs, recipe), folder)
                 self.todo.extend(f'{folder}: {word}' for word in needs.split() if word in make_rules(folder))
             elif node.endswith(('.py', '.sh')) and not NOT_READ.fullmatch(node):
                 self.read(words_of(node), node.rpartition('/')[0])
@@ -290,6 +289,10 @@ class Planted(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.with_make('milan-linux', f'\t$(O)/{name}\n', ''),
                                  [f'CI never runs it, and LEFT_OUT has no reason: milan-linux/tests/{name}.c'])
+
+    def test_a_program_that_a_script_builds_and_never_starts(self):
+        self.assertEqual(self.without('    "$CI_OUTPUT_DIR/test-uac-diag"\n'),
+                         ['CI never runs it, and LEFT_OUT has no reason: validation/pb2-tsn/test-uac-diag.c'])
 
     def test_a_test_that_another_makefile_has_under_the_same_name(self):
         for folder in 'milan-obs', 'milan-linux/board-clock':
