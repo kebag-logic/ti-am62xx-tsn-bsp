@@ -87,7 +87,9 @@ static int fault_at;
 // what goes wrong, counted from 1; 0 for nothing
 static int bad_page_read, bad_page_reads = 1;   // that read of the page register, or so many running
 static unsigned int bad_page_value = 0x8000;
-static int bad_phycr2_read;                     // that read of PHYCR2 is all ones
+static int bad_phycr1_read, bad_phycr2_read;    // that read of PHYCR1 or PHYCR2 goes wrong
+static char bad_how = 'x';                      // x no answer, u the bits one place up, d one place down
+static unsigned int changes_itself;             // bits of PHYCR2 that a soft reset sets, and that no write clears
 static int lost_home;                           // that write of the home page to the page register has no effect
 // bits of PHYCR1 and PHYCR2 that stay as they are, whatever is written; also at power on
 static unsigned int high1, low1, high2, low2;
@@ -133,6 +135,15 @@ static bool goes_wrong(int *countdown)
 	return *countdown && !--*countdown;
 }
 
+static u16 misread(u16 right)
+{
+	switch (bad_how) {
+	case 'u': return right << 1 | 1;
+	case 'd': return right >> 1;
+	default:  return 0xffff;
+	}
+}
+
 static bool bad_page(void)
 {
 	if (bad_page_read > 1) {
@@ -156,10 +167,15 @@ static int read_reg(u32 r)
 		return 0xffff;
 	if (r == PAGE_SELECT)
 		return bad_page() ? (int)bad_page_value : page;
+	if (r == RTL8211F_PHYCR1_REG && page == HOME_PAGE) {
+		puts("phycr1-read");
+		if (goes_wrong(&bad_phycr1_read))
+			return misread(*cell(page, r));
+	}
 	if (r == RTL8211F_PHYCR2_REG && page == HOME_PAGE) {
 		puts("phycr2-read");
 		if (goes_wrong(&bad_phycr2_read))
-			return 0xffff;
+			return misread(*cell(page, r));
 	}
 	return *cell(page, r);
 }
@@ -187,6 +203,7 @@ static int write_reg(u32 r, u16 v)
 		return 0;
 	if (r == MII_BMCR && v & BMCR_RESET) {
 		v &= ~BMCR_RESET;
+		high2 |= changes_itself;
 		if (reset_restores_eee)
 			*cell(HOME_PAGE, RTL8211F_PHYCR2_REG) |= PHY_EEE_BIT;
 	}
@@ -363,7 +380,10 @@ int main(int argc, char **argv)
 		sscanf(argv[i], "bad-page=%d", &bad_page_read);
 		sscanf(argv[i], "bad-page-reads=%d", &bad_page_reads);
 		sscanf(argv[i], "bad-page-value=%x", &bad_page_value);
+		sscanf(argv[i], "bad-phycr1=%d", &bad_phycr1_read);
 		sscanf(argv[i], "bad-phycr2=%d", &bad_phycr2_read);
+		sscanf(argv[i], "bad-how=%c", &bad_how);
+		sscanf(argv[i], "changes-itself=%x", &changes_itself);
 		sscanf(argv[i], "lost-home=%d", &lost_home);
 		sscanf(argv[i], "phycr1-high=%x", &high1);
 		sscanf(argv[i], "phycr1-low=%x", &low1);

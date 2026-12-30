@@ -163,10 +163,13 @@ The first three lines are about the ID. They differ from [the DP83867's check](.
 | `no PHY ID in 3 reads: the port stays closed` | at this opening: silence, or answers that differ |
 | `wrong device tree: …` with both IDs | at this opening: the same other ID twice running |
 | `page register not readable: nothing written` | the right ID, but no register page: no two of three reads agree, or silence |
+| `PHYCR1 or PHYCR2 not readable: nothing written` | the same for one of the two registers that the set-up changes |
 | `set-up not confirmed (page, EEE, …)` | the read-back differs, three times |
 | `not on its page … after the set-up` | the last step left the chip on another page |
 
-After each of the last three, this opening failed and the next one starts again.
+After each of the last four, this opening failed and the next one starts again.
+
+`register 0x19: bits 0x… are not as after the reset`, or `0x18`, is no failure: eth0 is open. A bit that the driver does not know changed and did not change back. Please add the line to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 
 The second line can also mean another chip that answers badly. The third can also mean an RTL8211F whose ID came shifted by a bit, twice running.
 
@@ -208,13 +211,12 @@ ip link set eth0 down && ip link set eth0 up
 
 **What the read-back cannot see** lasts until eth0 is closed and opened, on a board with a reset line:
 
-- a read shifted by a bit, which left a wrong value in a bit nobody names;
 - the register page read wrong twice alike as it is noted: eth0 opens, but EEE, ALDPS and the speed may be wrong;
 - a page select lost just before the RGMII delays are written: they stay unset, and the port has CRC errors.
 
 ## Impact of a change
 
-**What can break.** A change to patch 0060 touches RTL8211F boards only. The DP83867 has its own driver.
+**What can break.** A change to patches 0060 and 0065 touches RTL8211F boards only. The DP83867 has its own driver.
 
 **What to retest.** With a patched kernel tree as `KERNEL_DIR` and a new folder as `NEWDIR`:
 

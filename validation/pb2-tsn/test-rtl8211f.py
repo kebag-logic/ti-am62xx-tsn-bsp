@@ -14,8 +14,10 @@ delay on, a wake-up event and an interrupt source enabled. Each opening of the p
 - The clock output is off with realtek,clkout-disable, as in rev D's tree, and as it was without.
 - The same if a soft reset restores the EEE bit: no public source says whether it does.
 - A bit that does not clear fails the attach.
-- One bad read of the page register, at any point, does no harm. One of PHYCR2 does none, or this opening is refused
-  and the next one, after a reset, sets the chip up. Never an open port with a wrong set-up.
+- One bad read of the page register, at any point, does no harm. One of PHYCR1 or PHYCR2 does none, or this opening is
+  refused and the next one, after a reset, sets the chip up. Never an open port with a wrong set-up, and that includes
+  the bits that the driver does not know: they are as the reset left them. The word is all ones, or shifted by a bit.
+- Such a bit that the chip changes by itself is named in the log, and refuses nothing.
 - The same after a page select that is lost, wherever it is.
 - Two equal bad reads as the page is noted: this opening may be wrong, never the next one.
 - Each bit that the read-back compares, alone, in both directions; a bit without a public default refuses nothing.
@@ -53,17 +55,18 @@ phy_device = (kernel / 'drivers/net/phy/phy_device.c').read_text()
 
 def functions(text):
     """name: text, for each function defined at the left margin"""
-    found = re.finditer(r'^(?:static )?(?:int|void|bool|u32)\s+(\w+)\([^;{]*\)\n\{\n.*?^\}\n', text, re.M | re.S)
+    found = re.finditer(r'^(?:static )?(?:int|void|bool|u16|u32)\s+(\w+)\([^;{]*\)\n\{\n.*?^\}\n', text, re.M | re.S)
     return {m[1]: m[0] for m in found}
 
 
-DRIVER = ('rtl821x_read_page', 'rtl821x_write_page', 'rtl821x_probe', 'rtl8211f_read_id', 'rtl8211f_note_page',
-          'rtl8211f_check_page', 'rtl8211f_read_page', 'rtl8211f_check_id', 'rtl8211f_refuse', 'rtl8211f_disable_pme',
+DRIVER = ('rtl821x_read_page', 'rtl821x_write_page', 'rtl821x_probe', 'rtl8211f_read_id', 'rtl8211f_read_twice',
+          'rtl8211f_note_reset_values', 'rtl8211f_check_page', 'rtl8211f_read_page', 'rtl8211f_check_id', 'rtl8211f_refuse', 'rtl8211f_disable_pme',
           'rtl8211f_probe', 'rtl8211f_ack_interrupt', 'rtl8211f_config_intr', 'rtl8211f_config_rgmii_delay',
           'rtl8211f_config_clk_out',
           'rtl8211f_disable_autonomous_eee', 'rtl8211f_config_aldps', 'rtl8211f_config_rxc_ssc',
           'rtl8211f_config_sysclk_ssc', 'rtl8211f_config_clkout_ssc', 'rtl8211f_config_init', 'rtl821x_suspend',
-          'rtl8211f_power_saving_off', 'rtl8211f_check_set_up', 'rtl8211f_checked_config_init',
+          'rtl8211f_power_saving_off', 'rtl8211f_phycr2_written', 'rtl8211f_keep_others', 'rtl8211f_keep_other_bits',
+          'rtl8211f_check_set_up', 'rtl8211f_checked_config_init',
           'rtl8211f_checked_config_intr', 'rtl8211f_suspend')
 CALLBACKS = ('probe', 'config_init', 'config_intr', 'suspend', 'read_page', 'write_page', 'disable_autonomous_eee')
 
@@ -173,11 +176,11 @@ def aldps_asked_for(exe):
     assert t.results()[1][0] == 0 and t.registers()['phycr1'] & ALDPS == ALDPS and not t.registers()['phycr2'] & EEE
 
 
-def one_bad_read(exe, register, refusals):
+def one_bad_read(exe, register, refusals, *how):
     """Each of the first 15 reads of a register in turn goes wrong; an opening makes three of them or more."""
     for nth, board in product(range(1, 16), BOARDS):
         for openings in range(1, 8):
-            t = Run(exe, RTL8211F, '', 'p' + 'a' * openings, *board, f'{register}={nth}')
+            t = Run(exe, RTL8211F, '', 'p' + 'a' * openings, *board, f'{register}={nth}', *how)
             codes = [r[0] for r in t.results()]
             assert codes.count(EIO) <= refusals and set(codes) <= {0, EIO}, (register, nth, codes)
             if codes[-1] == 0:
@@ -236,14 +239,23 @@ def lost_page_select(exe):
     assert refused, 'no lost page select was noticed'
 
 
-def bad_phycr2_read(exe):
-    one_bad_read(exe, 'bad-phycr2', refusals=1)
+def bad_set_up_read(exe):
+    for register, how in product(('bad-phycr2', 'bad-phycr1'), 'xud'):
+        one_bad_read(exe, register, 1, f'bad-how={how}')
     # the last read is the read-back's: it is asked again, and nothing is refused
     for board in BOARDS:
         last = len(Run(exe, RTL8211F, '', 'pa', *board).seen('phycr2-read'))
         t = Run(exe, RTL8211F, '', 'pa', *board, f'bad-phycr2={last}')
         assert t.results()[1][0] == 0 and not t.seen('log'), (last, t.seen('log'))
         t.set_up(*board)
+
+
+def changes_by_itself(exe):
+    """A bit the driver does not know, set by each soft reset for good: the port opens, and the log names the bit."""
+    for board in BOARDS:
+        t = Run(exe, RTL8211F, '', 'pa', *board, 'changes-itself=4000')
+        assert t.results()[1][0] == 0, t.results()
+        assert t.seen('log') == ['log warn register 0x19: bits 0x4000 are not as after the reset'], t.seen('log')
 
 
 def late_right_read(exe):
@@ -315,7 +327,9 @@ CASES = {
     equal_bad_page_reads: 'two equal bad reads of the page last until the next opening at most',
     page_not_readable: 'a page that cannot be read is named in the log, not taken for a missing or another ID',
     lost_page_select: 'a lost page select, wherever it is, leaves no open port on a wrong page',
-    bad_phycr2_read: 'one bad read of PHYCR2 never leaves an open port with a wrong set-up; the next opening is right',
+    bad_set_up_read: 'one bad read of PHYCR1 or PHYCR2, all ones or shifted, never leaves an open port with a wrong bit; '
+                     'the next opening is right',
+    changes_by_itself: 'a bit that the chip changes by itself is named in the log and refuses nothing',
     late_right_read: 'the first right ID at any read of the first or second attach: set up as usual',
     bad_reads_then_right: 'one or two bad reads, then the right ID: set up as usual',
     other_chip: 'another chip: no write, its ID in phy_id, one error line, the attach refused',
@@ -334,22 +348,18 @@ for case, what in CASES.items():
     case(harness)
     print('PASS RTL8211F model:', what)
 
+CAP = '& ~RTL8211F_CLKOUT_SSC_CAP'            # the read-back leaves this one out
 MUTANTS = {
     'EEE left on': ('RTL8211F_PHYCR2_PHY_EEE_ENABLE, 0);\n\tif (ret > 0)\n\t\tret = genphy_soft_reset(phydev);',
                     '0, 0);', soft_reset_after_eee),
     'EEE not cleared again': ('\tret = rtl8211f_disable_autonomous_eee(phydev);\n', '\tret = 0;\n', own_chip),
-    'EEE not read back': ('u16 known = RTL8211F_PHYCR2_PHY_EEE_ENABLE | ', 'u16 known = ', stuck_bits),
-    'SYSCLK spread spectrum not read back': (' | RTL8211F_SYSCLK_SSC_EN |\n\t\t    RTL8211F_CLKOUT_SSC_EN;',
-                                             ' |\n\t\t    RTL8211F_CLKOUT_SSC_EN;', stuck_bits),
-    'CLKOUT spread spectrum not read back': (' | RTL8211F_SYSCLK_SSC_EN |\n\t\t    RTL8211F_CLKOUT_SSC_EN;',
-                                             ' | RTL8211F_SYSCLK_SSC_EN;', stuck_bits),
+    'EEE not read back': (CAP + ';', f'& ~({CAP[3:]} | RTL8211F_PHYCR2_PHY_EEE_ENABLE);', stuck_bits),
+    'SYSCLK spread spectrum not read back': (CAP + ';', f'& ~({CAP[3:]} | RTL8211F_SYSCLK_SSC_EN);', stuck_bits),
+    'CLKOUT spread spectrum not read back': (CAP + ';', f'& ~({CAP[3:]} | RTL8211F_CLKOUT_SSC_EN);', stuck_bits),
+    'the clock output not read back': (CAP + ';', f'& ~({CAP[3:]} | RTL8211F_CLKOUT_EN);', stuck_bits),
+    'a bit without a public default compared': (f' {CAP};', ';', stuck_bits),
     'the tree\'s SYSCLK spread spectrum ignored': ('\t\twant |= RTL8211F_SYSCLK_SSC_EN;', '\t\twant |= 0;', stuck_bits),
     'the tree\'s CLKOUT spread spectrum ignored': ('\t\twant |= RTL8211F_CLKOUT_SSC_EN;', '\t\twant |= 0;', stuck_bits),
-    'the clock output not read back': ('\t\tknown |= RTL8211F_CLKOUT_EN;', '\t\tknown |= 0;', stuck_bits),
-    'a bit without a public default compared': ('\t\tknown |= RTL8211F_CLKOUT_EN;',
-                                                '\t\tknown |= RTL8211F_CLKOUT_EN | RTL8211F_CLKOUT_SSC_CAP;', stuck_bits),
-    'spread spectrum not read back': ('RTL8211F_PHYCR2_PHY_EEE_ENABLE | RTL8211F_SYSCLK_SSC_EN |\n\t\t    RTL8211F_CLKOUT_SSC_EN;',
-                                      'RTL8211F_PHYCR2_PHY_EEE_ENABLE;', bad_phycr2_read),
     'no read-back at all': ('ret = rtl8211f_check_set_up(phydev);', 'ret = 0;', stuck_bits),
     'ALDPS left on': ('RTL8211F_PHYCR1, RTL8211F_ALDPS, 0);', 'RTL8211F_PHYCR1, 0, 0);', own_chip),
     'ALDPS not read back': ('(ret & RTL8211F_ALDPS) != want', 'false', stuck_bits),
@@ -367,17 +377,24 @@ MUTANTS = {
         'if (id == phydev->drv->phy_id) {', 'if (id == phydev->drv->phy_id && (!phydev->attached_dev || !i)) {', late_right_read),
     'the page is read before each paged access': ('.read_page\t= rtl8211f_read_page', '.read_page\t= rtl821x_read_page',
                                                   bad_page_read),
-    'the page is noted after one read': ('\tif (page != again) {', '\tif (0) {', bad_page_read),
-    'the page is noted once': ('\tret = rtl8211f_note_page(phydev);\n', '\tret = priv->page_known ? 0 : rtl8211f_note_page(phydev);\n',
-                               equal_bad_page_reads),
-    'all ones is a page': ('page >= 0 && page != 0xffff;', 'page >= 0;', equal_bad_page_reads),
+    'the page is noted after one read': ('\tif (value != again) {', '\tif (0) {', bad_page_read),
+    'the page is noted once': ('\tret = rtl8211f_note_reset_values(phydev);\n',
+                               '\tret = priv->page_known ? 0 : rtl8211f_note_reset_values(phydev);\n', equal_bad_page_reads),
+    'all ones is a page': ('value < 0 || value == 0xffff ?', 'value < 0 ?', equal_bad_page_reads),
     'the page is not checked before the read-back': (
-        '\tret = rtl8211f_check_page(phydev);\n\tif (ret)\n\t\treturn ret;\n\n\tif (priv->disable_clk_out)',
-        '\tif (priv->disable_clk_out)', lost_page_select),
+        '\tret = rtl8211f_check_page(phydev);\n\tif (ret)\n\t\treturn ret;\n\tret = rtl8211f_keep_others(',
+        '\tret = rtl8211f_keep_others(', lost_page_select),
     'the page is not checked after the interrupts': (
         '\tret = rtl8211f_check_page(phydev);\n\tif (ret)\n\t\tphydev_err', '\tif (ret)\n\t\tphydev_err', lost_page_select),
     'one bad read-back refuses': ('for (i = 0; i < RTL8211F_READS; i++) {\n\t\t\tret = rtl8211f_check', 'for (i = 0; i < 1; i++) {\n\t\t\tret = rtl8211f_check',
-                                  bad_phycr2_read),
+                                  bad_set_up_read),
+    'the bits the driver does not know not kept': ('ret = rtl8211f_keep_other_bits(phydev);', 'ret = 0;', bad_set_up_read),
+    'only PHYCR1\'s other bits kept': ('priv->phycr2,\n\t\t\t\t   rtl8211f_phycr2_written(priv));',
+                                      'priv->phycr2,\n\t\t\t\t   0xffff);', bad_set_up_read),
+    'only PHYCR2\'s other bits kept': ('priv->phycr1,\n\t\t\t\t    RTL8211F_ALDPS);', 'priv->phycr1,\n\t\t\t\t    0xffff);',
+                                      bad_set_up_read),
+    'a bit the chip changes by itself refuses': ('\t\t    reg, changed);\n\treturn 0;', '\t\t    reg, changed);\n\treturn -EIO;',
+                                                 changes_by_itself),
     'mainline\'s probe': ('.probe\t\t= rtl8211f_probe', '.probe\t\t= rtl821x_probe', own_chip),
     'mainline\'s suspend': ('.suspend\t= rtl8211f_suspend', '.suspend\t= rtl821x_suspend', other_chip),
     'mainline\'s config_intr': ('.config_intr\t= &rtl8211f_checked_config_intr', '.config_intr\t= &rtl8211f_config_intr', other_chip),
