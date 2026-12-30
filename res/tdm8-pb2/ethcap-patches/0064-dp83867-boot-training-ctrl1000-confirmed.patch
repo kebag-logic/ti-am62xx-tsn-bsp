@@ -1,0 +1,106 @@
+From: Kebag-Logic <noreply@kebag-logic.com>
+Subject: [PATCH] net: phy: dp83867: boot training never writes back a bad CTRL1000
+
+Read in the code and shown on a model, not seen on a board.
+
+The training at probe (kebag-logic,boot-training) reads CTRL1000, sets the
+offer in bits 9:8 and writes the word back. On the AM62x the MDIO bus is
+driven by software, and a read the PHY does not answer is 0xffff, without
+an error. The PHY then got 0xfeff: a test mode in bits 15:13, and the role
+of master forced in bits 12:11.
+
+The first attach checked bits 9:8 only, so it took the PHY as trained. The
+word stayed until the port was closed and opened.
+
+Now:
+
+- CTRL1000 is read until two reads running agree, four times at most. A
+  word with a test mode is no such value.
+- If none is found, or a read ends with an error, the register is not
+  written. The probe goes on and says so. The attach resets the PHY, and
+  training starts there.
+- The first attach compares the whole word with the one that was written.
+  Any other value takes the normal reset, as before.
+
+With good reads the PHY gets the same writes as before, but CTRL1000 is
+read twice, and written also if it has the offer already.
+
+What stays: phylib's genphy_config_advert changes the same two bits in the
+same way each time the port opens. That is a change for mainline.
+---
+--- a/drivers/net/phy/dp83867.c
++++ b/drivers/net/phy/dp83867.c
+@@ -197,6 +197,7 @@
+ 
+ struct dp83867_private {
+ 	bool boot_training;
++	u16 boot_ctrl1000;	/* CTRL1000 as the training at probe wrote it */
+ 	u32 rx_id_delay;
+ 	u32 tx_id_delay;
+ 	u32 tx_fifo_depth;
+@@ -2189,12 +2190,34 @@
+ 
+ static int dp83867_phy_reset(struct phy_device *phydev);
+ 
++/* The test modes of 1000BASE-T, 0 in normal operation (IEEE 802.3, 40.6.1.1.2) */
++#define DP83867_CTRL1000_TEST_MODE	GENMASK(15, 13)
++#define DP83867_CTRL1000_READS		4
++
++/* CTRL1000 as two reads running give it, or -EIO. It is changed and written
++ * back, and a read the PHY does not answer is 0xffff: that word would select a
++ * test mode and force this PHY to be master.
++ */
++static int dp83867_read_ctrl1000(struct phy_device *phydev)
++{
++	int i, gig, last = -EIO;
++
++	for (i = 0; i < DP83867_CTRL1000_READS; i++) {
++		gig = phy_read(phydev, MII_CTRL1000);
++		if (gig >= 0 && gig == last &&
++		    !(gig & DP83867_CTRL1000_TEST_MODE))
++			return gig;
++		last = gig;
++	}
++	return -EIO;
++}
++
+ /* On the PB2 cap copper training is independent of the gated CPSW MAC.
+  * Install the boot advertisement before starting AN. Keep role/strap bits. */
+ static int dp83867_boot_train(struct phy_device *phydev)
+ {
+ 	struct dp83867_private *dp = phydev->priv;
+-	int ret;
++	int ret, gig;
+ 
+ 	ret = dp83867_phy_reset(phydev);
+ 	if (ret)
+@@ -2213,8 +2236,16 @@
+ 	ret = phy_write(phydev, MII_ADVERTISE, ADVERTISE_CSMA | ADVERTISE_100FULL);
+ 	if (ret)
+ 		return ret;
+-	ret = phy_modify(phydev, MII_CTRL1000, ADVERTISE_1000HALF | ADVERTISE_1000FULL,
+-			 ADVERTISE_1000FULL);
++	gig = dp83867_read_ctrl1000(phydev);
++	if (gig < 0) {
++		/* No error, which would fail the probe. boot_training is not
++		 * set, so the attach resets the PHY and training starts there.
++		 */
++		phydev_warn(phydev, "CTRL1000 not read at probe: training starts when the port opens\n");
++		return 0;
++	}
++	dp->boot_ctrl1000 = (gig & ~ADVERTISE_1000HALF) | ADVERTISE_1000FULL;
++	ret = phy_write(phydev, MII_CTRL1000, dp->boot_ctrl1000);
+ 	if (ret)
+ 		return ret;
+ 	ret = genphy_restart_aneg(phydev);
+@@ -2600,9 +2631,8 @@
+ 		int gig = phy_read(phydev, MII_CTRL1000);
+ 
+ 		dp->boot_training = false;
+-		if (bmcr >= 0 && gig >= 0 &&
++		if (bmcr >= 0 && gig == dp->boot_ctrl1000 &&
+ 		    (bmcr & (BMCR_RESET | BMCR_PDOWN | BMCR_ISOLATE | BMCR_ANENABLE)) == BMCR_ANENABLE &&
+-		    (gig & (ADVERTISE_1000HALF | ADVERTISE_1000FULL)) == ADVERTISE_1000FULL &&
+ 		    phy_read(phydev, MII_ADVERTISE) == (ADVERTISE_CSMA | ADVERTISE_100FULL) &&
+ 		    phy_read_mmd(phydev, MDIO_MMD_AN, MDIO_AN_EEE_ADV) == 0)
+ 			return 0;

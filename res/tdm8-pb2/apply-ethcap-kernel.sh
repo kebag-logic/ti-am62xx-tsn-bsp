@@ -116,6 +116,8 @@
 #         with a kernel that has it
 #   0063  DP83867, polled: a master/slave fault without the partner's offer of 1000 Mb/s is a word read one bit
 #         late, treated as an unanswered read (0061); shown on a model only
+#   0064  DP83867: the training at probe (0038) writes CTRL1000 back only as two reads running gave it, without a
+#         test mode; the first attach compares the whole word; shown on a model only
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

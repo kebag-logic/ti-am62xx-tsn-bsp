@@ -88,6 +88,7 @@ read again, checked against that PHYSTS. Checks:
   unreadable word adds one retry. A fault or error on retry propagates, otherwise the driver holds the link down.
   stat1000_table.py gives the driver's function every value at both reads, and compares it with genphy_read_lpa.
 - 0063: a fault bit without the partner's offer of 1000 Mb/s, bits 11 and 10, is no fault but a word read one bit late.
+- 0064, the training at probe, has its own test: test-boot-training.py.
 
 Fixtures are retained in WORKDIR.
 """
@@ -109,9 +110,9 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 bsp = here.parents[1]
 patches = [sorted((bsp / 'res/tdm8-pb2/ethcap-patches').glob(f'{n}-*.patch'))
-           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059', '0061', '0063')]
+           for n in ('0048', '0049', '0050', '0052', '0053', '0055', '0056', '0057', '0058', '0059', '0061', '0063', '0064')]
 assert all(len(p) == 1 for p in patches), \
-    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058, 0059, 0061 and 0063 patch expected, found {patches}'
+    f'one 0048, 0049, 0050, 0052, 0053, 0055, 0056, 0057, 0058, 0059, 0061, 0063 and 0064 patch expected, found {patches}'
 patches = [p[0] for p in patches]
 
 
@@ -156,8 +157,9 @@ for patch in reversed(patches):
     subprocess.run(['patch', '-s', '-R', '-p1', '-d', str(before_dir), '-i', str(patch)], check=True)
     partial.append((before_dir / 'drivers/net/phy/dp83867.c').read_text())
 # 0059, the ID check before all this, has its own test: test-dp83867-id-check.py
-drv_0061, drv_0059, _, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
+drv_0063, drv_0061, drv_0059, _, drv_0057, drv_0056, drv_0055, drv_0053, drv_0052, drv_0050, drv_0049, drv_0048, drv_before = partial
 GATE_AUTONEG = 'phydev->autoneg == AUTONEG_ENABLE'
+assert 'dp83867_read_ctrl1000' in drv and 'dp83867_read_ctrl1000' not in drv_0063, 'the tree has no 0064'
 OFFER = '!(stat & (LPA_1000FULL | LPA_1000HALF))'
 assert OFFER in drv and OFFER not in drv_0061, 'the tree has no 0063'
 assert 'dp83867_read_lpa' in drv and 'dp83867_read_lpa' not in drv_0059, 'the tree has no 0061'

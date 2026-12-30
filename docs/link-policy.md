@@ -298,6 +298,23 @@ A held poll reports no speed, duplex or role. The next one, a second later, read
 
 Normal successful polls are unchanged. A valid fault skips the kernel's second, diagnostic CTRL1000 read. A read that ends with an error stops the PHY as before.
 
+### The training at probe and register 9
+
+With `kebag-logic,boot-training` the DP83867 starts training before eth0 opens. The driver then changes two bits of register 9 (CTRL1000) and writes the word back.
+
+If it wrote back a missed read, the PHY would get `0xfeff`: a test mode in bits 15 to 13, and the role of master forced.
+
+In 4.1.0 this stayed until eth0 was closed and opened.
+
+Now the driver reads until two reads running agree, four times at most, and never takes a word with a test mode (ethcap patch 0064).
+
+- If no two reads agree, it does not write the register. `dmesg` says `CTRL1000 not read at probe`, and training starts when eth0 opens.
+- When eth0 first opens, the whole word must be what the driver wrote. If not, the PHY is reset and set up in full.
+
+**What stays:** the kernel's own code changes the same two bits each time eth0 opens, without this check. That needs a change in the kernel itself.
+
+`validation/pb2-tsn/test-boot-training.py` gives the driver each kind of bad read, on a model. No board has shown this fault.
+
 ## MDIO timing at the pins
 
 On the AM62x the kernel drives MDIO by software, through one register of the MDIO module (`MANUAL_IF`): MDC, the MDIO data bit and its output enable.
