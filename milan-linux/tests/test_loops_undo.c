@@ -10,6 +10,7 @@
 #include <linux/ethtool.h>
 #include <linux/sockios.h>
 #include <net/if.h>
+#include <pthread.h>
 #include <sched.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -19,6 +20,7 @@
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 
 static char map_file[64], undo_file[64];
@@ -186,6 +188,37 @@ static pid_t child(const char *name)
 	return pid;
 }
 
+static void wait_state_z(pid_t pid)
+{
+	char path[64], stat[256] = "";
+	snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+	while (file_read(path, stat, sizeof stat) == 0 && strstr(stat, ") Z ") == NULL) {
+		usleep(1000);
+	}
+}
+
+static void *rest(void *arg)
+{
+	pause();
+	return arg;
+}
+
+// one whose first thread has ended while a second one runs on: in /proc it is in state Z, as one that has ended
+static pid_t child_without_first(const char *name)
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		pthread_t second;
+		(void)prctl(PR_SET_NAME, name);
+		if (pthread_create(&second, NULL, rest, NULL) != 0) {
+			_exit(1);
+		}
+		(void)syscall(SYS_exit, 0);
+	}
+	wait_state_z(pid);
+	return pid;
+}
+
 static void end(pid_t pid)
 {
 	(void)kill(pid, SIGKILL);
@@ -294,9 +327,22 @@ int main(void)
 	rtc_poll_stop();
 	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
 
-	// it was killed: the flag, the map and the thread are back, the other flags stay, the record is gone
+	// nor when only its first thread has ended: the others may still have the loops' sockets
 	end(owner);
+	owner = child_without_first("milan-mediad");
+	owned_by(owner);
 	rtc_poll_undo(quiet);
+	CHECK(access(undo_file, F_OK) == 0 && driver_flags == (1u | 1u << FLAG) && sched_getscheduler(thread) == SCHED_OTHER);
+
+	// it was killed, its parent has not cleared it yet: the flag, the map and the thread are back, the other flags stay,
+	// the record is gone
+	end(owner);
+	owner = child("milan-mediad");
+	owned_by(owner);
+	(void)kill(owner, SIGKILL);
+	wait_state_z(owner);
+	rtc_poll_undo(quiet);
+	(void)waitpid(owner, NULL, 0);
 	CHECK(driver_flags == 1u);
 	CHECK(file_read(map_file, map, sizeof map) == 0 && strcmp(map, "-1,-1,-1,2,-1,-1,-1,-1") == 0);
 	CHECK(sched_getscheduler(thread) == SCHED_BATCH);
