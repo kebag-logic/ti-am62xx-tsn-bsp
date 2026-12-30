@@ -1385,9 +1385,9 @@ check-programs: check-playout-retry check-playout-gate check-playout-stress chec
 check-programs: check-playout-torn check-playout-publish check-playout-horizon check-playout-map check-playout-stretch
 
 # A codec path's fixed latency is measured at placement; a 3 ms step still jumps.
-$(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/media.c src/media_clock.c src/shmblk.c src/servo.c
+$(O)/test_playout_latency: tests/test_playout_latency.c src/playout.c src/audio_sim.c src/asrc.c src/asrc.h src/media.c src/media_clock.c src/shmblk.c src/servo.c
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_latency.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_playout_latency.c src/asrc.c src/media.c src/media_clock.c src/shmblk.c src/servo.c -lpthread -lm
 
 check-playout-latency: $(O)/test_playout_latency
 	$(O)/test_playout_latency
