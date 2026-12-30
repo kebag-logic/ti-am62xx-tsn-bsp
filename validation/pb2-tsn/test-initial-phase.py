@@ -4,8 +4,10 @@ from pathlib import Path
 import subprocess,sys,tempfile
 root=Path(sys.argv[1])
 s=(root/'src/flexptp/slave.c').read_text()
-a=s.index('static void ptp_commence_e2e_correction() {')
-fn=s[a:s.index('\n}',a)+2]
+def function(head):
+    a=s.index(head)
+    return s[a:s.index('\n}',a)+3]
+fn=function('static bool ptp_slave_set_clock(')+function('static void ptp_commence_e2e_correction() {')
 pre=r'''
 #include <assert.h>
 #include <stdint.h>
@@ -16,15 +18,19 @@ enum {T1,T2,PTP_DM_E2E,PTP_UEV_DELAY_REQ_SENT,PTP_UEV_PDELAY_REQ_SENT,PTP_LOGPER
 struct { struct {int logDelayReqPeriod,delayMechanism;} profile;
 struct {struct {TimestampI t[2]; int64_t cf[2];} scd;} slave;
 struct {TimestampI meanPathDelay;} network; struct {TimestampI offset;} hwoptions; struct {bool enabled;} gptp;} S;
-static int64_t clock_ns, desired, resets;
+static int64_t clock_ns, desired, resets, said;
+static bool refused;
+static uint8_t sGmStepSyncs;
 static int64_t nsI(const TimestampI *t) {return t->sec*1000000000+t->nanosec;}
 static TimestampI stamp(int64_t v) {return (TimestampI){v/1000000000,v%1000000000};}
 static void subTime(TimestampI *dst,TimestampI *a,TimestampI *b) {*dst=stamp(nsI(a)-nsI(b));}
-#define PTP_STEP_CLOCK_NS(delta) (clock_ns+=(delta))
-#define PTP_SET_CLOCK(sec,nsec) (clock_ns=(int64_t)(sec)*1000000000+(nsec))
+#define PTP_STEP_CLOCK_NS(delta) (!refused && (clock_ns+=(delta), true))
+#define PTP_SET_CLOCK_TELLS
+#define PTP_SET_CLOCK(sec,nsec) (!refused && (clock_ns=(int64_t)(sec)*1000000000+(nsec), true))
 #define PTP_IUEV(x) ((void)0)
 #define PTP_SERVO_RESET() ((void)0)
 static void ptp_slave_restart_cycles(void){++resets;}
+static void ptp_say_step(int64_t delta,const char *reason){(void)reason;said=delta;}
 static void ptp_perform_correction(void){}
 static void ptp_send_delay_req_message(void){}
 '''
@@ -37,16 +43,25 @@ int main(void) {
             S.slave.scd.t[T1]=stamp(origin);S.slave.scd.t[T2]=stamp(ingress);
             S.slave.scd.cf[T1]=71; S.slave.scd.cf[T2]=-14;
             S.network.meanPathDelay=stamp(379); S.hwoptions.offset=stamp(11);
-            clock_ns=ingress+lag; desired=origin+lag+71-14+379+11;
+            clock_ns=ingress+lag; said=0; sGmStepSyncs=8; resets=0; desired=origin+lag+71-14+379+11;
             ptp_commence_e2e_correction();
             if(clock_ns!=desired){fprintf(stderr,"first step left %lld ns at processing age %d ns\n",(long long)(clock_ns-desired),lag);return 1;}
-            assert(resets>0);
+            assert(resets==1 && said==desired-ingress-lag && sGmStepSyncs==0);
+            refused=true; clock_ns=ingress+lag; said=0; sGmStepSyncs=8; resets=0;
+            ptp_commence_e2e_correction();
+            assert(clock_ns==ingress+lag && said==0 && sGmStepSyncs==8 && resets==1);
+            refused=false;
         }
     }
     S.gptp.enabled=false;
+    int64_t error=nsI(&S.slave.scd.t[T1])-nsI(&S.slave.scd.t[T2]);
+    refused=true; clock_ns=1; said=0;
     ptp_commence_e2e_correction();
-    assert(clock_ns==nsI(&S.slave.scd.t[T1]));
-    puts("PASS forward/backward first step, delayed Follow_Up, signed corrections, delay/offset and other profiles");
+    assert(clock_ns==1 && said==0);
+    refused=false;
+    ptp_commence_e2e_correction();
+    assert(clock_ns==nsI(&S.slave.scd.t[T1]) && said==error);
+    puts("PASS forward/backward first step, delayed Follow_Up, signed corrections, delay/offset, a refused step and other profiles");
 }
 '''
 with tempfile.TemporaryDirectory() as d:

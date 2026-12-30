@@ -8,7 +8,7 @@ servo, at the pin and with this patch.
 
 --- a/linux/flexptp_options.h
 +++ b/linux/flexptp_options.h
-@@ -62,6 +62,16 @@ extern char ptp_if_name[];
+@@ -63,6 +63,16 @@ extern char ptp_if_name[];
  
  // ---- servo ----
  

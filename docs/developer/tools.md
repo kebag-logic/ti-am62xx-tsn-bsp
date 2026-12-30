@@ -15,7 +15,7 @@ Each observability tool in the image, with its command.
 | `milan-dp -t` | what the media threads measured of themselves | `milan-dp -t` | no, [audio tracing](../audio-tracing.md) | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L144) |
 | `milan-dp -g` | gPTP status block | `milan-dp -g` | no | [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L65) |
 | `flexptpd-status` | the same block, flexPTP's names | `flexptpd-status flexptpd.eth0` | no | [flexptpd README](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/README.md#the-status-block) |
-| flexptpd log | with diagnostics on: lock changes, grandmaster changes. With them off the file exists, but its optional channels, `locked` and `bmca` among them, are silenced: read `milan-dp -g` first | `tail -f /var/log/flexptpd.log` | for lock and grandmaster events | [`AVB_GPTP_LOG`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L24), [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
+| flexptpd log | with diagnostics on: lock changes, grandmaster changes. With them off its optional channels, `locked` and `bmca` among them, are silent: read `milan-dp -g` first. The [steps of the clock](#flexptpds-log-a-step-of-the-clock) are always there | `tail -f /var/log/flexptpd.log` | for lock and grandmaster events | [`AVB_GPTP_LOG`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/avb/avb.env#L24), [`avb-gptp.sh`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/usr/sbin/avb-gptp.sh) |
 | `milan-gptp-watch` | PHC offset judged from the wire | `milan-gptp-watch -i eth0` | no | [`gptp_watch.c`](../../milan-linux/src/gptp_watch.c#L246) |
 | syslog | `S95avb` refusals and stops | `grep S95avb /var/log/messages` | no | [`S95avb`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S95avb#L398) |
 | Slot verdict | `good`, `unhealthy` or `uncommitted` | `cat /run/bootgood` | no | [`S99bootgood`](../../br2-external/board/bb-pocketbeagle2/rootfs-overlay/etc/init.d/S99bootgood) |
@@ -138,6 +138,37 @@ The figures of a run that has ended are in Prometheus, if it scraped the board.
 | (none) | `steps` | clock steps since start |
 
 Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L65), [`flexptpd_status.c`](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/linux/flexptpd_status.c#L58), [lock limit](https://github.com/kebag-logic/flexPTP/blob/a5abe9d953ce4e17b974e1460eadcf5ea7ce7fe5/src/flexptp/ptp_defs.h#L144).
+
+## flexptpd's log: a step of the clock
+
+A step of the clock is one line in `/var/log/flexptpd.log`, with the diagnostics on or off:
+
+```text
+Clock step 3: -1.500000000 s, a time error of 1 s or more (Sync 9: T1 1001.125000000, T2 1002.625000000)
+```
+
+Values are made up.
+
+| Part | Meaning |
+|---|---|
+| `step 3` | the third since flexptpd started. A gap in the numbers: so many steps were not written. A step that the clock refused has no number |
+| `-1.500000000 s` | how far our clock was moved: it was 1.5 s ahead at that Sync. With `+` it was behind, and went forward |
+| the reason | `a time error of 1 s or more`, `the coarse correction` (over 20 ms), or `a new grandmaster` (over 100 us, unless `ptp gmstep` sets another limit) |
+| `Sync`, `T1`, `T2` | the Sync whose time error was used: when it was sent, and when we received it by our clock before the step |
+
+A step after the start, or at a new grandmaster, is normal. Look into any other.
+
+T2 - T1 is not exactly the step: it also holds the link delay, the correction fields and the offset of the hardware.
+
+The coarse correction steps some Syncs after the one that started it. If the error was gone by then, the step is 0.
+
+T1 and T2 of one line do not tell which clock jumped. Take two lines from Syncs close together, and compare how far T1 and T2 moved.
+
+Our own step between the two is part of T2's move.
+
+**The lines are limited, also with the diagnostics on:** ten may come at once, then one a minute.
+
+The log is in memory: save it before a restart of the board.
 
 ## `avb-trace.sh`: the persistent record
 

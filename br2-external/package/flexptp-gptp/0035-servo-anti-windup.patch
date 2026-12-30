@@ -29,15 +29,15 @@ correction, grandmaster selection, servo and lock.
 
 --- a/linux/flexptp_options.h
 +++ b/linux/flexptp_options.h
-@@ -58,6 +58,7 @@ extern char ptp_if_name[];
- #define PTP_SET_CLOCK(s, ns) linux_set_time((s), (ns))
- #define PTP_STEP_CLOCK_NS(delta) linux_step_time(delta)
+@@ -59,6 +59,7 @@ extern char ptp_if_name[];
+ #define PTP_SET_CLOCK_TELLS // true if the clock was set
+ #define PTP_STEP_CLOCK_NS(delta) linux_step_time(delta) // true if the clock was stepped
  #define PTP_SET_TUNING(tuning_ppb) linux_adjust_clock(tuning_ppb)
 +#define PTP_HW_MAX_TUNING_PPB() linux_max_tuning_ppb()
  #define PTP_HW_GET_TIME(pt) linux_get_time(pt)
  
  // ---- servo ----
-@@ -78,6 +79,7 @@ extern char ptp_if_name[];
+@@ -79,6 +80,7 @@ extern char ptp_if_name[];
  #define PTP_SERVO_DEINIT() kalman_filter_deinit()
  #define PTP_SERVO_RESET() kalman_filter_reset()
  #define PTP_SERVO_RUN(d, pscd) kalman_filter_run(d, pscd)
@@ -47,7 +47,7 @@ correction, grandmaster selection, servo and lock.
  
 --- a/src/flexptp/gptp_bmca.c
 +++ b/src/flexptp/gptp_bmca.c
-@@ -144,6 +144,9 @@ static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
+@@ -146,6 +146,9 @@ static void set_grandmaster(uint64_t gm, const PtpGptpPriorityVector *v) {
          // (to or from this system itself, or none), so this covers both.
          ptp_stats_master_changed();
  
@@ -59,7 +59,7 @@ correction, grandmaster selection, servo and lock.
                 ((uint8_t *)&gm)[0], ((uint8_t *)&gm)[1], ((uint8_t *)&gm)[2], ((uint8_t *)&gm)[3],
 --- a/src/flexptp/port/example_netstack_drivers/nsd_linux.c
 +++ b/src/flexptp/port/example_netstack_drivers/nsd_linux.c
-@@ -1292,6 +1292,10 @@ void ptp_nsd_get_interface_address(uint8_t *hwa) {
+@@ -1312,6 +1312,10 @@ void ptp_nsd_get_interface_address(uint8_t *hwa) {
  /* man 2 clock_adjtime (ADJ_FREQUENCY) */
  #define PPB_TO_TUNING_SCALER (((double)(1 << 16)) / 1000.0)
  
@@ -72,7 +72,7 @@ correction, grandmaster selection, servo and lock.
          // rebase, so the virtual time stays continuous across the change
 --- a/src/flexptp/port/example_netstack_drivers/nsd_linux.h
 +++ b/src/flexptp/port/example_netstack_drivers/nsd_linux.h
-@@ -111,6 +111,13 @@ void linux_step_time(int64_t delta_ns);
+@@ -128,6 +128,13 @@ bool linux_step_time(int64_t delta_ns);
   */
  void linux_adjust_clock(double tuning_ppb);
  
@@ -165,8 +165,8 @@ correction, grandmaster selection, servo and lock.
  #endif
  }
  
-@@ -68,6 +85,24 @@ static void ptp_slave_restart_cycles() {
-     S.slave.fastCompCntr = 0;
+@@ -120,6 +137,24 @@ static bool ptp_slave_set_clock(int64_t sec, int32_t nanosec) {
+ #endif
  }
  
 +/**
@@ -190,7 +190,7 @@ correction, grandmaster selection, servo and lock.
  /**
   * Perform clock correction based on gathered timestamps.
   */
-@@ -250,6 +285,18 @@ static void ptp_perform_correction() {
+@@ -304,6 +339,18 @@ static void ptp_perform_correction() {
  
      // ------------------------------
  
@@ -209,7 +209,7 @@ correction, grandmaster selection, servo and lock.
      // prepare data to pass to the controller
      PtpServoAuxInput saux = {S.slave.scd,
                               S.slave.messaging.logSyncPeriod,
-@@ -269,8 +316,15 @@ static void ptp_perform_correction() {
+@@ -323,8 +370,15 @@ static void ptp_perform_correction() {
      }
  #endif
  
@@ -227,7 +227,7 @@ correction, grandmaster selection, servo and lock.
  
  #ifdef PTP_HLT_INTERFACE
      // the grandmaster's rate, should we take over from it (IEEE 802.1AS-2011 10.2.8.2.1 l))
-@@ -593,6 +647,7 @@ void ptp_slave_reset() {
+@@ -652,6 +706,7 @@ void ptp_slave_reset() {
      // reset the controller
      PTP_SERVO_RESET();
      ptp_gptp_sync_history_clear();
@@ -287,9 +287,9 @@ correction, grandmaster selection, servo and lock.
  	$(CC) $(PDELAY_FLAGS) -o $@ $^ -lm
 --- a/tests/linux/test_gmchange.c
 +++ b/tests/linux/test_gmchange.c
-@@ -38,6 +38,8 @@ void linux_get_time(TimestampU *t) {
- void linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; }
- void linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; }
+@@ -68,6 +68,8 @@ void linux_get_time(TimestampU *t) {
+ bool linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; return true; }
+ bool linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; return true; }
  void linux_adjust_clock(double ppb) { applied = ppb; }
 +double linux_max_tuning_ppb(void) { return 0; } // no limit: the tuning is never cut short here
 +void kalman_filter_applied(float ppb) { (void)ppb; }
@@ -370,8 +370,8 @@ correction, grandmaster selection, servo and lock.
 +    t->nanosec = n % 1000000000;
 +}
 +
-+void linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; }
-+void linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; }
++bool linux_set_time(uint32_t s, uint32_t ns) { local = s + ns * 1e-9; return true; }
++bool linux_step_time(int64_t delta_ns) { local += delta_ns * 1e-9; return true; }
 +double linux_max_tuning_ppb(void) { return knownLimit; }
 +
 +// the driver's clamp (nsd_linux.c): the kernel refuses more
