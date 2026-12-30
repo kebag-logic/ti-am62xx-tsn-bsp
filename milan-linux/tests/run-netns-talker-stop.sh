@@ -23,19 +23,26 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 if [ "$1" != --inside ]; then
 	B=$(realpath "${1:?usage: run-netns-talker-stop.sh <build dir> [rounds [limit_ms]]}")
+	# a host that wakes threads late sends PDUs late, and those checks then fail: refused here, with its
+	# measurement, before any daemon starts (tests/host_ready.py)
+	python3 -I "$HERE/host_ready.py" talker-stop || exit $?
 	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-8}" "${3:-3}"
 fi
 B=$2; ROUNDS=$3; LIMIT_MS=$4
 TMP=$(mktemp -d)
 DP=/milan-dp-talker-stop-$$
 MED=/milan-media-talker-stop-$$
+. "$HERE/host_watch.sh"
 cleanup() {
+	stop_watch
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$MED-tm" "/dev/shm$MED-tm-"*
 	rm -rf "$TMP"
 }
 trap cleanup EXIT
+# the host through the run, reported beside a failure
+start_watch talker-stop
 
 ip link set lo up
 ip link add veth0 address 02:00:00:00:00:01 type veth peer name veth1 address 02:00:00:00:00:02
@@ -63,5 +70,6 @@ if python3 -I "$HERE/maap-yield.py" veth1 "$(field maap_base)" "$(field maap_cou
 else
 	echo "[FAIL] talker stop: frames to a lost MAAP range more than $LIMIT_MS ms after it was taken"
 	tail -n 20 "$TMP/ctrld.log" "$TMP/mediad.log"
+	report_watch talker-stop
 	exit 1
 fi
