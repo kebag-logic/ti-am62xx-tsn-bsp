@@ -44,6 +44,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# as <linux/time.h> has it: a Python built with old headers has no name for it
+CLOCK_TAI = getattr(time, "CLOCK_TAI", 11)
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import peer  # noqa: E402
@@ -81,7 +83,7 @@ def record(ifname: str, talker_mac: bytes, stop: threading.Event, out: list) -> 
     s.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
     s.bind((ifname, peer.ETH_P_ALL))
     s.settimeout(0.05)
-    tai_offset = time.clock_gettime_ns(time.CLOCK_TAI) - time.time_ns()
+    tai_offset = time.clock_gettime_ns(CLOCK_TAI) - time.time_ns()
     try:
         while not stop.is_set():
             try:

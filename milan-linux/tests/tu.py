@@ -69,6 +69,8 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# as <linux/time.h> has it: a Python built with old headers has no name for it
+CLOCK_TAI = getattr(time, "CLOCK_TAI", 11)
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE))
 import peer  # noqa: E402
@@ -114,7 +116,7 @@ def sent_for(ifname: str, talker_mac: bytes, seconds: float, out: list) -> None:
             presented = struct.unpack_from(">Q", pdu, 20)[0]       # its first timestamp (IEEE 1722-2016 10.4)
         else:
             continue
-        arrival = time.clock_gettime_ns(time.CLOCK_TAI)
+        arrival = time.clock_gettime_ns(CLOCK_TAI)
         out.append((struct.unpack_from(">Q", pdu, 4)[0], pdu[TU_OCTET[pdu[0]]] & 0x01,
                     arrival + since((presented - PTO_NS - FIXED_NS) & 0xFFFFFFFF, arrival)))
 
@@ -290,9 +292,9 @@ def step(g, a, ptp, dut_mac: bytes) -> None:
     rec = threading.Thread(target=sent_for, args=(a.peer, dut_mac, 1.3, pdus))
     rec.start()
     time.sleep(0.3)
-    before = time.clock_gettime_ns(time.CLOCK_TAI)
+    before = time.clock_gettime_ns(CLOCK_TAI)
     ptp.step()
-    after = time.clock_gettime_ns(time.CLOCK_TAI)     # the count was 2 more by then: the step begun and done
+    after = time.clock_gettime_ns(CLOCK_TAI)     # the count was 2 more by then: the step begun and done
     rec.join()
     # a slot's PDUs are sent for the time its wake was due, where the talker reads the count: a slot sent for
     # after the step read it (MODEL_NS for the time model's error)
@@ -354,7 +356,7 @@ def flap(a, ptp, dut_mac: bytes, view, gm: int, back: int | None = None) -> tupl
     back_t = 0
     if back is not None:
         time.sleep(BACK_S)
-        back_t = time.clock_gettime_ns(time.CLOCK_TAI)
+        back_t = time.clock_gettime_ns(CLOCK_TAI)
         ptp.gm = back
     rec.join()
     return pdus, back_t
