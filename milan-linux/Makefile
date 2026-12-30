@@ -357,7 +357,7 @@ check-media-mode: $(O)/test_media_mode
 $(O)/test_loops_undo: tests/test_loops_undo.c src/rtc_poll.c src/rtc_poll.h src/loop.h src/xsk.c src/loop_prof.c \
 		src/crc32.c
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c src/crc32.c
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_loops_undo.c src/xsk.c src/loop_prof.c src/crc32.c -lpthread
 check: check-loops-undo
 .PHONY: check-loops-undo
 check-loops-undo: $(O)/test_loops_undo
@@ -369,7 +369,7 @@ $(O)/milan-mediad-fake-start: $(filter-out $(O)/rtc_poll.o,$(MEDIAD_OBJS)) tests
 		tests/fake_netdev.h src/rtc_poll.c src/rtc_poll.h | $(O)/aaf.checked
 	$(CC) $(OWN_CFLAGS) $(LDFLAGS) -o $@ $(filter %.o,$^) tests/rtc_poll_fake_start.c \
 		-Wl,--wrap=xsk_set_busy,--wrap=pthread_attr_setinheritsched,--wrap=talker_start,--wrap=listener_start \
-		-Wl,--wrap=pthread_create,--wrap=pthread_join \
+		-Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=sched_setaffinity \
 		-lasound -lpthread -lm -lrt
 check: $(O)/milan-mediad-fake-start
 

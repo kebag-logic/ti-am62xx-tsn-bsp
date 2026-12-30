@@ -109,7 +109,7 @@
 // no later than EXIT_DEADLINE_MS after the SIGTERM: a worker not done by then
 // is left running, the process exiting. The departure summary follows, a few
 // lines: the exit ends about EXIT_DEADLINE_MS after the SIGTERM at the latest,
-// inside milan-bridge.sh's grace before SIGKILL (30 polls of 0.1 s, 3 s or more).
+// inside milan-bridge.sh's grace before SIGKILL (3 s by the clock).
 #define NVM_DRAIN_MS 1500u
 #define EXIT_DEADLINE_MS 2300u
 // The most store steps the exit takes to finish a save (settle_store): a save
