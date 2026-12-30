@@ -6,7 +6,10 @@ A compiler lays a function's blocks out as it likes, so the order in the listing
 one version puts a rare branch in the middle, another after the return. This follows the branches instead, from the
 function's first instruction to each return, and prints each different sequence once, one path a line.
 
-Usage: asm_paths.py <objdump -d --no-show-raw-insn listing> <function>
+A path can also be told by a plain store of 8 bytes: with NAME and OFFSET, each path that stores to that offset of a
+struct begins with "NAME:". So the same instructions on another branch are another path.
+
+Usage: asm_paths.py <objdump -d --no-show-raw-insn listing> <function> [NAME OFFSET]
 """
 import re
 import sys
@@ -45,8 +48,10 @@ def after(insns, addr):
     return follow
 
 
-def paths(insns):
-    """The set of the sequences of ordered instructions, a fence with its option (dmb.ishld)."""
+def paths(insns, label="", offset=0):
+    """The set of the sequences of ordered instructions, a fence with its option (dmb.ishld). A path with a store of
+    8 bytes to the offset has the label before them, wherever on the path the store is."""
+    store = re.compile(rf"x\d+, \[x\d+, #{offset}\]$")
     found, seen, todo = set(), set(), [(min(insns), ())]
     while todo:
         state = todo.pop()
@@ -57,6 +62,8 @@ def paths(insns):
         op, args = insns[addr]
         if ORDERED.match(op):
             ops += (f"dmb.{args}" if op == "dmb" else op,)
+        if label and op == "str" and store.match(args) and ops[:1] != (label,):
+            ops = (label, *ops)
         if len(ops) > LONGEST:
             raise ValueError(f"{addr:x}: a loop around an ordered instruction")
         follow = after(insns, addr)
@@ -67,13 +74,14 @@ def paths(insns):
 
 
 def main():
-    listing, name = sys.argv[1:]
+    listing, name, *marked = sys.argv[1:]
+    label, offset = (f"{marked[0]}:", int(marked[1])) if marked else ("", 0)
     with open(listing, encoding="utf-8") as f:
         insns = body(f, name)
     if not insns:
         sys.exit(f"asm_paths.py: no function {name} in {listing}")
     try:
-        found = paths(insns)
+        found = paths(insns, label, offset)
     except ValueError as e:
         sys.exit(f"asm_paths.py: {name}: {e}")
     for ops in sorted(found):
