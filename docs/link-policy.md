@@ -275,14 +275,55 @@ A full check is any poll that does not find the link up before and after. A miss
 So a polled DP83867 reads STAT1000 in its own driver (ethcap patch 0061). A read clears bit 15, so the first readable value decides:
 
 - With bit 15 set it is a real fault, and the PHY stops as before. `dmesg` says `Master/Slave resolution failed`, then a warning with `returned: -67`.
-- A word read one bit late can look like a real fault too, if the board is master (`0x7c00` reads as `0xf801`). It stops the PHY as in 4.1.0.
 - `0xffff`, or a reserved bit set beside bit 15, is no answer. The driver reads once more. Unless that shows a real fault, the link is held down for this poll.
+- Bit 15 without the partner's offer of 1000 Mb/s (bits 11 and 10) is treated the same way (ethcap patch 0063). See below.
+
+A word read one bit late can have bit 15 set, and nothing in the reserved bits:
+
+| Read | Late, it looks like | Why |
+|---|---|---|
+| `0x7800`, this board is master | `0xf001` | bit 14, the role, moves into bit 15 |
+| register 13 instead of 10, `0x401f` | `0x803f` | the extra clock edge fell in the register address |
+| register 5 instead of 10, `0xc001` | `0x8003` | the same, with a partner that offers no 100 Mb/s |
+
+The PHYs choose master and slave only once both have offered 1000 Mb/s. So a fault without the partner's offer is a bad read.
+
+**What stays:** two late words are known that show the partner's offer too. Nothing in them shows that they are wrong:
+
+| Read | Late, it looks like | When |
+|---|---|---|
+| `0x7c00` | `0xf801` | this board is master, and the partner also offers 1000 Mb/s half duplex |
+| register 5 instead of 10, `0xc401` | `0x8803` | the partner offers 1000 Mb/s only, with symmetric PAUSE |
+
+They stop the PHY, as in 4.1.0. Close and open eth0.
+
+The low digits vary: they count idle errors. `0x7801` reads as `0xf003`, and is known as a bad read too.
 
 A held poll reports no speed, duplex or role. The next one, a second later, reads everything again. The link comes back once these reads are good.
 
 `link_up_fault_unread` counts the held polls, and `dmesg` says `STAT1000 not read, then` with the second value. On a steady link the counter stays still.
 
 Normal successful polls are unchanged. A valid fault skips the kernel's second, diagnostic CTRL1000 read. A read that ends with an error stops the PHY as before.
+
+### The training at probe and register 9
+
+With `kebag-logic,boot-training` the DP83867 starts training before eth0 opens. The driver then changes two bits of register 9 (CTRL1000) and writes the word back.
+
+If it wrote back a missed read, the PHY would get `0xfeff`: a test mode in bits 15 to 13, and the role of master forced.
+
+In 4.1.0 this stayed until eth0 was closed and opened.
+
+Now the driver reads until two reads running give the same word, four times at most (ethcap patch 0064). It never takes a word with a test mode.
+
+- If no two reads agree, it does not write the register. `dmesg` says `CTRL1000 not read at probe`, and training starts when eth0 opens.
+- When eth0 first opens, the whole word must be what the driver wrote. If not, the PHY is reset and set up in full.
+- Until now only the offer was compared.
+
+**What stays:** two reads running that are wrong in the same way are believed. Two late ones give `0x0601`: the right offer, and a wish to be master.
+
+And the kernel's own code changes the same two bits each time eth0 opens, without this check. That needs a change in the kernel itself.
+
+`validation/pb2-tsn/test-boot-training.py` gives the driver each kind of bad read, on a model. No board has shown this fault.
 
 ## MDIO timing at the pins
 

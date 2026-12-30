@@ -92,6 +92,8 @@ typedef unsigned long long u64;
 #define CTL1000_PREFER_MASTER 0x0400
 #define CTL1000_AS_MASTER 0x0800
 #define CTL1000_ENABLE_MASTER 0x1000
+#define LPA_1000HALF 0x0400
+#define LPA_1000FULL 0x0800
 #define LPA_1000MSRES 0x4000
 #define LPA_1000MSFAIL 0x8000
 #define AUTONEG_DISABLE 0
@@ -1493,8 +1495,22 @@ static void scenarios(void)
 		{SPEED_1000, 1, {0, 0xffff, -EIO}, "link back, STAT1000 #2 0xffff, #3 -EIO"},
 		{SPEED_1000, 1, {0, 0xbc00}, "link back, a real master/slave fault, cleared by its read"},
 		{SPEED_1000, 1, {0xffff, 0xbc00}, "link back, STAT1000 #1 0xffff, #2 a real fault"},
-		{SPEED_1000, 1, {0, 0x8001}, "link back, a real fault with one idle error"},
+		{SPEED_1000, 1, {0, 0x8801}, "link back, a real fault with one idle error"},
+		{SPEED_1000, 1, {0, 0x8400}, "link back, a real fault, the partner offers 1000 half only"},
 		{SPEED_1000, 1, {0, 0xffff, 0xbc00}, "link back, STAT1000 #2 0xffff, #3 a real fault"},
+		// a fault bit without the partner's offer (0063): 0x7800, this PHY master, one bit late, and register 13 or
+		// LPA one bit late, where the extra clock edge fell in the register address
+		{SPEED_1000, 1, {0, 0xf001}, "link back, STAT1000 #2 0xf001 (0x7800 a bit late)"},
+		{SPEED_1000, 1, {0, 0xffff, 0xf001}, "link back, STAT1000 #2 0xffff, #3 0xf001"},
+		{SPEED_1000, 1, {0, 0xf0ff}, "link back, STAT1000 #2 0xf0ff (0x787f, 127 idle errors, a bit late)"},
+		{SPEED_1000, 1, {0, 0xf101}, "link back, STAT1000 #2 0xf101 (0x7880, 128 idle errors, a bit late)"},
+		{SPEED_1000, 1, {0, 0x803f}, "link back, STAT1000 #2 0x803f (register 13 a bit late)"},
+		{SPEED_1000, 1, {0, 0x8003}, "link back, STAT1000 #2 0x8003 (LPA a bit late)"},
+		{SPEED_1000, 3, {0, 0x8000, 0x8000}, "link back, a fault without the partner's offer at 3 polls"},
+		// the limits, which look like a real fault: 0x7c00 a bit late, this PHY master and a partner that offers 1000
+		// half too; and LPA 0xc401 a bit late, a partner that offers 1000 only, with symmetric PAUSE
+		{SPEED_1000, 1, {0, 0xf801}, "link back, STAT1000 #2 0xf801 (0x7c00 a bit late)"},
+		{SPEED_1000, 1, {0, 0x8803}, "link back, STAT1000 #2 0x8803 (LPA with PAUSE a bit late)"},
 	};
 	for (unsigned k = 0; k < ARRAY_SIZE(fault); ++k) {
 		FAULT(fault[k].name);

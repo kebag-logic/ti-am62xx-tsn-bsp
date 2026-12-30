@@ -43,7 +43,8 @@ EXTRACTED = ('dp83867_int_output_polled', 'dp83867_int_output_set', 'dp83867_int
              'dp83867_int_poll_arm', 'dp83867_int_poll_setup', 'dp83867_int_poll_probe', 'dp83867_bit_slip',
              'dp83867_id_answers', 'dp83867_mdio_check', 'dp83867_wedge_setup', 'dp83867_mdio_wedge',
              'dp83867_config_port_mirroring', 'dp83867_of_init_io_impedance', 'dp83867_of_init', 'dp83867_suspend',
-             'dp83867_phy_reset', 'dp83867_boot_train', 'dp83867_config_init', 'dp83867_probe')
+             'dp83867_phy_reset', 'dp83867_read_ctrl1000', 'dp83867_boot_train', 'dp83867_config_init',
+             'dp83867_probe')
 PHYLIB = ('phy_drv_wol_enabled', 'phy_may_wakeup', 'phy_init_hw', 'phy_suspend')
 
 
