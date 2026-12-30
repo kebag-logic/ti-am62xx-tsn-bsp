@@ -21,16 +21,17 @@ static int sw_mode,phc_clkid=42,fallback,broken,hook,ended;
 static int64_t hw,vclock_v_base,vclock_rt_base;
 static pthread_mutex_t vclock_lock=PTHREAD_MUTEX_INITIALIZER;
 static int64_t clock_ns(int id){assert(id==CLOCK_REALTIME);return 123000;}
-static int64_t vclock_at_locked(int64_t rt){return vclock_v_base+rt-vclock_rt_base;}
+static int64_t vclock_at_locked(int64_t rt){assert(hook==1);return vclock_v_base+rt-vclock_rt_base;}
 static void step_notify(int state){assert(hook==(state!=LINUX_STEP_BEGINS));hook+=1;ended=state;}
 static int adjust(int fd,struct timex *tx){
+    assert(hook==1);  /* the step is announced before the clock is touched */
     assert(fd==42 && tx->modes==(ADJ_SETOFFSET|ADJ_NANO));
     assert(tx->time.tv_usec>=0 && tx->time.tv_usec<NS_PER_SEC);
     if(fallback)return -1;
     hw+=tx->time.tv_sec*NS_PER_SEC+tx->time.tv_usec;return 0;
 }
-static int get(int fd,struct timespec *ts){assert(fd==42);ts->tv_sec=hw/NS_PER_SEC;ts->tv_nsec=hw%NS_PER_SEC;return 0;}
-static int set(int fd,const struct timespec *ts){if(broken)return -1;assert(fd==42 && ts->tv_nsec>=0 && ts->tv_nsec<NS_PER_SEC);hw=ts->tv_sec*NS_PER_SEC+ts->tv_nsec;return 0;}
+static int get(int fd,struct timespec *ts){assert(hook==1 && fd==42);ts->tv_sec=hw/NS_PER_SEC;ts->tv_nsec=hw%NS_PER_SEC;return 0;}
+static int set(int fd,const struct timespec *ts){assert(hook==1);if(broken)return -1;assert(fd==42 && ts->tv_nsec>=0 && ts->tv_nsec<NS_PER_SEC);hw=ts->tv_sec*NS_PER_SEC+ts->tv_nsec;return 0;}
 #define clock_adjtime adjust
 #define clock_gettime get
 #define clock_settime set

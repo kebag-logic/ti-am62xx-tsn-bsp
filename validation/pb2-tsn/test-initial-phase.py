@@ -4,8 +4,10 @@ from pathlib import Path
 import subprocess,sys,tempfile
 root=Path(sys.argv[1])
 s=(root/'src/flexptp/slave.c').read_text()
-a=s.index('static void ptp_commence_e2e_correction() {')
-fn=s[a:s.index('\n}',a)+2]
+def function(head):
+    a=s.index(head)
+    return s[a:s.index('\n}',a)+3]
+fn=function('static bool ptp_slave_set_clock(')+function('static void ptp_commence_e2e_correction() {')
 pre=r'''
 #include <assert.h>
 #include <stdint.h>
@@ -23,7 +25,8 @@ static int64_t nsI(const TimestampI *t) {return t->sec*1000000000+t->nanosec;}
 static TimestampI stamp(int64_t v) {return (TimestampI){v/1000000000,v%1000000000};}
 static void subTime(TimestampI *dst,TimestampI *a,TimestampI *b) {*dst=stamp(nsI(a)-nsI(b));}
 #define PTP_STEP_CLOCK_NS(delta) (!refused && (clock_ns+=(delta), true))
-#define PTP_SET_CLOCK(sec,nsec) (clock_ns=(int64_t)(sec)*1000000000+(nsec))
+#define PTP_SET_CLOCK_TELLS
+#define PTP_SET_CLOCK(sec,nsec) (!refused && (clock_ns=(int64_t)(sec)*1000000000+(nsec), true))
 #define PTP_IUEV(x) ((void)0)
 #define PTP_SERVO_RESET() ((void)0)
 static void ptp_slave_restart_cycles(void){++resets;}
@@ -40,10 +43,10 @@ int main(void) {
             S.slave.scd.t[T1]=stamp(origin);S.slave.scd.t[T2]=stamp(ingress);
             S.slave.scd.cf[T1]=71; S.slave.scd.cf[T2]=-14;
             S.network.meanPathDelay=stamp(379); S.hwoptions.offset=stamp(11);
-            clock_ns=ingress+lag; said=0; sGmStepSyncs=8; desired=origin+lag+71-14+379+11;
+            clock_ns=ingress+lag; said=0; sGmStepSyncs=8; resets=0; desired=origin+lag+71-14+379+11;
             ptp_commence_e2e_correction();
             if(clock_ns!=desired){fprintf(stderr,"first step left %lld ns at processing age %d ns\n",(long long)(clock_ns-desired),lag);return 1;}
-            assert(resets>0 && said==desired-ingress-lag && sGmStepSyncs==0);
+            assert(resets==1 && said==desired-ingress-lag && sGmStepSyncs==0);
             refused=true; clock_ns=ingress+lag; said=0; sGmStepSyncs=8; resets=0;
             ptp_commence_e2e_correction();
             assert(clock_ns==ingress+lag && said==0 && sGmStepSyncs==8 && resets==1);
@@ -51,8 +54,13 @@ int main(void) {
         }
     }
     S.gptp.enabled=false;
+    int64_t error=nsI(&S.slave.scd.t[T1])-nsI(&S.slave.scd.t[T2]);
+    refused=true; clock_ns=1; said=0;
     ptp_commence_e2e_correction();
-    assert(clock_ns==nsI(&S.slave.scd.t[T1]));
+    assert(clock_ns==1 && said==0);
+    refused=false;
+    ptp_commence_e2e_correction();
+    assert(clock_ns==nsI(&S.slave.scd.t[T1]) && said==error);
     puts("PASS forward/backward first step, delayed Follow_Up, signed corrections, delay/offset, a refused step and other profiles");
 }
 '''

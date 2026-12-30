@@ -87,7 +87,7 @@ what is published.
  
 --- a/src/flexptp/ptp_types.h
 +++ b/src/flexptp/ptp_types.h
-@@ -648,6 +648,16 @@ typedef struct {
+@@ -651,6 +651,16 @@ typedef struct {
      uint16_t senderPort;     ///< port number of the Announce's sender
  } PtpGptpPriorityVector;
  
@@ -104,7 +104,7 @@ what is published.
  /**
   * @brief The 802.1AS BMCA of a one-port end station (IEEE 802.1AS-2020 10.3).
   */
-@@ -672,6 +682,7 @@ typedef struct {
+@@ -675,6 +685,7 @@ typedef struct {
      uint32_t listenTmr;            ///< ticks spent in LISTENING
      uint64_t gmIdentity;           ///< the current grandmaster (wire order), 0: none
      uint32_t gmChanges;            ///< grandmaster changes since start

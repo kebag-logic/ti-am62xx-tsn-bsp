@@ -141,24 +141,34 @@ Sources: [`milan_dp.c`](../../milan-linux/src/milan_dp.c#L65), [`flexptpd_status
 
 ## flexptpd's log: a step of the clock
 
-Each step of the clock is one line in `/var/log/flexptpd.log`, with the diagnostics on or off:
+A step of the clock is one line in `/var/log/flexptpd.log`, with the diagnostics on or off:
 
 ```text
-Clock step 3: -1500000000 ns, a time error of 1 s or more (Sync 9: T1 1001.125000000, T2 1002.625000000)
+Clock step 3: -1.500000000 s, a time error of 1 s or more (Sync 9: T1 1001.125000000, T2 1002.625000000)
 ```
 
 Values are made up.
 
 | Part | Meaning |
 |---|---|
-| `step 3` | the third since flexptpd started. A gap in the numbers: so many steps were not written |
-| `-1500000000 ns` | what the step was meant to be. With `+` our clock went forward |
-| the reason | `a time error of 1 s or more`, `the coarse correction` (over 20 ms), or `a new grandmaster` (over 100 us) |
-| `Sync`, `T1`, `T2` | the Sync that led to it: when it was sent, and when we received it |
+| `step 3` | the third since flexptpd started. A gap in the numbers: so many steps were not written. A step that the clock refused has no number |
+| `-1.500000000 s` | how far our clock was moved: it was 1.5 s ahead at that Sync. With `+` it was behind, and went forward |
+| the reason | `a time error of 1 s or more`, `the coarse correction` (over 20 ms), or `a new grandmaster` (over 100 us, unless `ptp gmstep` sets another limit) |
+| `Sync`, `T1`, `T2` | the Sync whose time error was used: when it was sent, and when we received it by our clock before the step |
 
-A step after the start, or at a new grandmaster, is normal. Look into any other: compare T1 and T2 with the line before. One of the two jumped.
+A step after the start, or at a new grandmaster, is normal. Look into any other.
 
-Ten lines may come at once, then one a minute, as the log is in memory. Save it before a restart of the board.
+T2 - T1 is not exactly the step: it also holds the link delay, the correction fields and the offset of the hardware.
+
+The coarse correction steps some Syncs after the one that started it. If the error was gone by then, the step is 0.
+
+T1 and T2 of one line do not tell which clock jumped. Take two lines from Syncs close together, and compare how far T1 and T2 moved.
+
+Our own step between the two is part of T2's move.
+
+**The lines are limited, also with the diagnostics on:** ten may come at once, then one a minute.
+
+The log is in memory: save it before a restart of the board.
 
 ## `avb-trace.sh`: the persistent record
 
