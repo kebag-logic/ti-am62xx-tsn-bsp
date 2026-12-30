@@ -243,6 +243,8 @@ check-control: $(DAEMON_TESTS)
 	tests/run-netns-srp-unbound.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-srp-redeclare.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-maap-reprobe.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
+	rm -rf $(O)/maap-persistence
+	sh tests/in-netns.sh python3 -I tests/maap-persistence.py $(O)/milan-ctrld config/entity.conf $(O)/maap-persistence
 	tests/run-netns-srp-leaveall.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
 	tests/run-netns-acmp-bind-probe.sh $(O)/milan-ctrld config/entity.conf
 	tests/run-netns-shaper.sh $(O)/milan-ctrld $(O)/milan-dp config/entity.conf
