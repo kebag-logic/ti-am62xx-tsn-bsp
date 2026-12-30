@@ -8,7 +8,9 @@
 // system's gPTP time can be any distance apart, though the sound itself goes on
 // at its pace. The talker says so with tu (IEEE 1722-2016 4.4.4.7). This system
 // knows it of its own time (struct own_time): for UNCERTAIN_NS after each
-// discontinuity, a step of its clock or another grandmaster.
+// discontinuity, a step of its clock or another grandmaster. There is always
+// one: with no other on the network it is this system itself, whose time is
+// steady (gptp_status_grandmaster). So to lose one is a change, not a state.
 //
 // A locked input then holds (struct hold): no rate and no phase is taken from
 // its stream's timestamps, and it stays locked. The hold ends HOLD_END_NS after

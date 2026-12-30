@@ -695,6 +695,23 @@ class ExporterTest(unittest.TestCase):
         blocks("crf-unlocked")
         self.assertNotIn("milan_crf_rate_ppb", self.page())
 
+    def test_no_hold(self):
+        p = self.page()
+        self.assertEqual({(dict(k)["index"], dict(k)["reason"]): v for k, v in samples(p, "milan_media_hold").items()},
+                         {(str(k), "none"): 0 for k in range(5)})
+        self.assertEqual(sample(p, "milan_media_clock_rate_held"), 0)
+
+    def test_a_hold_through_a_change_of_the_grandmaster(self):
+        """Which input holds and whose time it is for; the CRF input's step of 0 is none measured, not a perfect one."""
+        blocks("hold")
+        p = self.page()
+        self.assertEqual({(dict(k)["index"], dict(k)["reason"]): v for k, v in samples(p, "milan_media_hold").items()},
+                         {("0", "none"): 0, ("1", "talker_uncertain"): 1, ("2", "own_time_uncertain"): 2,
+                          ("3", "none"): 0, ("4", "both_uncertain"): 1})
+        self.assertEqual(sample(p, "milan_media_clock_rate_held"), 1)
+        self.assertNotIn("milan_crf_step_error_max_seconds", p)
+        self.assertIn("milan_crf_margin_min_seconds", p)
+
     def stats_shown(self, page, family):
         return {dict(labels)["stat"] for labels in samples(page, family)}
 

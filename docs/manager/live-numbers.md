@@ -125,6 +125,8 @@ Streams 1 to 3 use `listener1_`, `listener2_`, `listener3_` prefixes.
 
 Check only the directions that stream. A playback-only setup has idle listeners, and an all-ones reading is not expected then.
 
+After a grandmaster change the inputs stay locked and show `hold` in `listener_hold` and `crf_hold`, for about 7 s. `lost` means longer than 15 s: call the network administrator.
+
 These are stream and USB locks. The clock domain's own lock is `clock_locked` in `milan-dp`: a state, `1` or `0`, with no count.
 
 A lost AAF clock source keeps the domain locked for 5.5 s after the loss is seen: a 5 s holdover plus 0.5 s to follow it again.

@@ -188,7 +188,7 @@ struct milan_media_listener {
 	uint64_t frames_rx;             // PDUs taken
 	uint64_t seq_mismatch;          // PDUs with a non-sequential sequence_num
 	uint64_t late_timestamp;        // PDUs after their presentation time
-	uint64_t early_timestamp;       // PDUs more than 4 x PTO ahead
+	uint64_t early_timestamp;       // PDUs further ahead than the listener's window (-e)
 	uint64_t unsupported_format;    // PDUs of another format than the input's
 	uint64_t media_locked;          // MEDIA_LOCKED transitions
 	uint64_t media_unlocked;        // MEDIA_UNLOCKED transitions

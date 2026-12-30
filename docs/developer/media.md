@@ -62,7 +62,44 @@ When the source's input is lost, the timeline holds at the last period, unlocked
 
 A new source, or a new run of the input, restarts the media clock: each stream marks it with the `mr` bit.
 
-`milan-dp` reports the state as `clock_source`, `clock_locked`, `clock_rate_ppb` and `clock_restarts` ([Live numbers](../manager/live-numbers.md)).
+`milan-dp` reports the state as `clock_source`, `clock_locked`, `clock_rate_ppb`, `clock_rate_held` and `clock_restarts` ([Live numbers](../manager/live-numbers.md)).
+
+## Through a change of the grandmaster
+
+At a change, the talker and the board take the new time one after the other. Until both have it, timestamps can be far off, though the sound runs on.
+
+A locked input then *holds*: it stays locked and goes by the count of the packets, not by their timestamps.
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> Timestamps: the input locks
+    Timestamps --> Hold: time is uncertain
+    Hold --> Timestamps: 5 s after the last uncertain moment
+    Hold --> Lost: 15 s in the hold
+    Lost --> Timestamps: 5 s after the last uncertain moment
+```
+
+*Timestamps and Hold play locked. Lost plays on, but shows as unlocked.*
+
+Time is uncertain while the talker sets `tu` in its packets, and for 2 s after a step or a new grandmaster on the board itself ([`uncertain.h`](../../milan-linux/src/uncertain.h)).
+
+| In a hold | What happens |
+|---|---|
+| a packet comes | its frames follow the last one's, plus the ones of the packets lost between |
+| a packet comes twice | it is dropped |
+| a timestamp is late or early | it is not judged, and does not count |
+| the board's own time steps | the streams move with it: one interruption, about 2 ms |
+| the media clock follows this input | it keeps its rate, locked; at most one restart after the hold |
+| the hold ends | the timestamps place the stream again, with one slip if they differ |
+
+Only a change starts a hold. A talker that sets `tu` in every packet from the first one on is played by count, with no hold.
+
+`milan-dp` shows it as `listener_hold` and `crf_hold`: `none`, `hold` or `lost`. `listener_hold_reason` says whose time it is.
+
+**How to modify.** The three times are in `uncertain.h`. A new rule needs its row in `test_uncertain.c`, and one in `test_listener_hold.c` or `test_crf_hold.c`; run `check-hold`.
+
+**Impact.** A hold too short brings back the silence of up to 2.5 s. One too long hides a talker whose time is really lost.
 
 ## The sample decode
 
