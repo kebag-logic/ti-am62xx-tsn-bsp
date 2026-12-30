@@ -1502,15 +1502,18 @@ static void scenarios(void)
 		// LPA one bit late, where the extra clock edge fell in the register address
 		{SPEED_1000, 1, {0, 0xf001}, "link back, STAT1000 #2 0xf001 (0x7800 a bit late)"},
 		{SPEED_1000, 1, {0, 0xffff, 0xf001}, "link back, STAT1000 #2 0xffff, #3 0xf001"},
+		// two bad reads in one poll: the role read too shows the fault bit, which makes 0xf001 no fault
+		{SPEED_1000, 1, {0xffff, 0xf001}, "link back, STAT1000 #1 0xffff, #2 0xf001"},
 		{SPEED_1000, 1, {0, 0xf0ff}, "link back, STAT1000 #2 0xf0ff (0x787f, 127 idle errors, a bit late)"},
 		{SPEED_1000, 1, {0, 0xf101}, "link back, STAT1000 #2 0xf101 (0x7880, 128 idle errors, a bit late)"},
 		{SPEED_1000, 1, {0, 0x803f}, "link back, STAT1000 #2 0x803f (register 13 a bit late)"},
 		{SPEED_1000, 1, {0, 0x8003}, "link back, STAT1000 #2 0x8003 (LPA a bit late)"},
 		{SPEED_1000, 3, {0, 0x8000, 0x8000}, "link back, a fault without the partner's offer at 3 polls"},
 		// the limits, which look like a real fault: 0x7c00 a bit late, this PHY master and a partner that offers 1000
-		// half too; and LPA 0xc401 a bit late, a partner that offers 1000 only, with symmetric PAUSE
+		// half too; and LPA a bit late, a partner that offers PAUSE and no 100: 0xc401, or 0xcc01 with both PAUSE bits
 		{SPEED_1000, 1, {0, 0xf801}, "link back, STAT1000 #2 0xf801 (0x7c00 a bit late)"},
 		{SPEED_1000, 1, {0, 0x8803}, "link back, STAT1000 #2 0x8803 (LPA with PAUSE a bit late)"},
+		{SPEED_1000, 1, {0, 0x9803}, "link back, STAT1000 #2 0x9803 (LPA with both PAUSE bits a bit late)"},
 	};
 	for (unsigned k = 0; k < ARRAY_SIZE(fault); ++k) {
 		FAULT(fault[k].name);
