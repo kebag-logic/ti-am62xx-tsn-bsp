@@ -140,7 +140,9 @@ No image is built: a release build takes Buildroot an hour, and [the container](
 
 ### The parts of `make check`
 
-**Level: developer.** In one job, `make check` had come to more than 30 minutes on a busy host, its limit then. So it is cut in parts. A job has 45 minutes now: the package servers alone have once taken 17.
+**Level: developer.** In one job, `make check` had come to more than its 30 minutes on a busy host. So it is cut in parts.
+
+A job has 45 minutes now, as slow package servers alone have once taken 17.
 
 ```mermaid
 flowchart LR
@@ -192,6 +194,8 @@ Each job runs it before its part, so a part missing from `checks.yml` is reporte
 [`tools/test_every_check_runs.py`](../../tools/test_every_check_runs.py) looks for such tests. It starts from `tools/local-ci.sh` and the workflows, and follows the make targets and scripts they name.
 
 It fails on a check or test target, or on a file with a test's name, that it does not reach. It takes 10 s.
+
+A C test counts as run where a recipe or a script starts its program. To build it is not enough, and a name in a comment does not count.
 
 **How to modify.** Add your test to a part. If CI cannot run it, name it in `LEFT_OUT` with the reason: a board, a tool that CI does not have.
 
