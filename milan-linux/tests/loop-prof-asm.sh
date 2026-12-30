@@ -19,29 +19,26 @@ mkdir -p "$out"
 "$cc" -std=gnu11 -O2 -march=armv8.3-a+rcpc -fno-inline -Isrc -Iconfig -c src/loop_prof.c -o "$out/loop_prof-rcpc.o"
 "$od" -d --no-show-raw-insn "$out/loop_prof-rcpc.o" >"$out/loop_prof-rcpc.dis"
 
-# A function's ordered and atomic instructions, in program order, a fence with its option (dmb.ishld)
-ops() {
-	awk -v n="$1" '$2 == "<" n ">:" || $2 ~ "^<" n "\\.[a-z]+\\.[0-9]+>:$" { on = 1; next } /^[0-9a-f]+ </ { on = 0 }
-		on && $2 ~ /^(ldar|ldapr|stlr|ld[a]?xr|st[l]?xr|cas|swp|ldadd|ldclr|ldset)/ { printf "%s ", $2 }
-		on && $2 == "dmb" { printf "dmb.%s ", $3 }' "$out/loop_prof-rcpc.dis"
-}
-
 fails=0
+# want <function> <what it says> <path>...: the function's paths are these and no other.
+# A path is its ordered and atomic instructions as they run (asm_paths.py), so where the compiler puts a block does not
+# count. LDAR orders at least as much as LDAPR and is read as one.
 want() {
-	local fn="$1" re="$2" what="$3" got
-	got=$(ops "$fn")
-	if [[ "$got" =~ $re ]]; then
-		echo "[PASS] $fn: $what ($got)"
+	local fn="$1" what="$2" got
+	shift 2
+	got=$(python3 -I "$(dirname "$0")/asm_paths.py" "$out/loop_prof-rcpc.dis" "$fn" | sed 's/ldar/ldapr/g' | sort -u)
+	if [ "$got" = "$(printf '%s\n' "$@" | sort -u)" ]; then
+		echo "[PASS] $fn: $what (paths: $#)"
 	else
-		echo "[FAIL] $fn: $what; found: ${got:-nothing}"
+		printf '[FAIL] %s: %s; its paths:\n%s\n' "$fn" "$what" "${got:-not read}"
 		fails=$((fails + 1))
 	fi
 }
 
-want prof_bank_request '^stlr $' "the request, a release store"
-want bank_handoff '^((ldarb|ldaprb) )?dmb\.ishld (ldarb|ldaprb) stlr $' \
-	"a changed request: an acquire fence, then spare_back acquired; done, a release store"
-want prof_bank_take '^(ldar|ldapr) stlrb $' "done acquired, spare_back a release store"
+want prof_bank_request "the request, a release store" "stlr"
+want bank_handoff "a changed request: an acquire fence, then spare_back acquired; done, a release store" \
+	"none" "ldaprb" "ldaprb stlr" "dmb.ishld ldaprb" "dmb.ishld ldaprb stlr"
+want prof_bank_take "done acquired, spare_back a release store" "ldapr" "ldapr stlrb"
 
 if [ "$fails" -ne 0 ]; then
 	echo "check-loop-prof-asm: FAIL ($fails)"
