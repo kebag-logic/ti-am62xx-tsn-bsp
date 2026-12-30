@@ -111,7 +111,10 @@ started_free() {
 	first=$(sed -n '/^first thread: /{p;q;}' "$TMP/log")
 	lines "$what: every start with the CPUs of the first" "^$first$" "$1"
 }
-last_on_talkers() { lines "$what: the last thread ends on the talker's CPU" "^last thread: 1 CPU(s), from CPU $TALKER_CPU$" 1; }
+last_on_talkers() {
+	lines "$what: the last thread moves after the loops" "^moved after the loops: " 1
+	lines "$what: the last thread ends on the talker's CPU" "^last thread: 1 CPU(s), from CPU $TALKER_CPU$" 1
+}
 on="loops on: the talker on CPU"
 again="starting again without the loops"
 

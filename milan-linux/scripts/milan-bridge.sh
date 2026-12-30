@@ -275,26 +275,35 @@ clock() {
 	now=${now%.*}${now#*.}
 }
 
-# ends_within <seconds> <name>: 1 when it still runs after that time. By the
+# ends_within <seconds> <pid>: 1 when it still runs after that time. By the
 # clock: on a full CPU one turn of this wait can take a second
 ends_within() {
 	clock
 	deadline=$((now + $1 * 100))
-	while running "$2"; do
+	while runs "$2"; do
 		[ "$now" -lt "$deadline" ] || return 1
 		sleep 0.1
 		clock
 	done
 }
 
-halt() { # <name>
-	running "$1" || return 0
-	pid=$(cat "$(pidf "$1")")
+# forget <name> <pid>: its PID file goes with it: the number may be another
+# program's by the next stop. One that names a newer daemon by now stays
+forget() {
+	[ "$(cat "$(pidf "$1")" 2>/dev/null)" != "$2" ] || rm -f "$(pidf "$1")"
+}
 
-	start-stop-daemon -K -s TERM -q -p "$(pidf "$1")"
+halt() { # <name>
+	pid=$(cat "$(pidf "$1")" 2>/dev/null)
+	if ! runs "$pid"; then
+		forget "$1" "$pid"
+		return 0
+	fi
+
+	kill -TERM "$pid" 2>/dev/null
 
 	# one that outlives its grace would keep the gadget's PCMs from the next
-	if ends_within 3 "$1"; then
+	if ends_within 3 "$pid"; then
 		: # it stopped
 	elif ! kill -9 "$pid" 2>/dev/null; then
 		log_err "$1 (pid $pid) still present after 3 s: the SIGKILL could not be sent"
@@ -302,13 +311,13 @@ halt() { # <name>
 		echo "milan-bridge: $1 still present after 3 s, SIGKILL sent" >&2
 		log_err "$1 (pid $pid) still present after 3 s: SIGKILL sent"
 		# until it is gone: undo leaves the record of one that still runs
-		if ! ends_within 1 "$1"; then
+		if ! ends_within 1 "$pid"; then
 			echo "milan-bridge: $1 is still there 1 s after the SIGKILL" >&2
 			log_err "$1 (pid $pid) is still there 1 s after the SIGKILL"
 		fi
 	fi
 
-	rm -f "$(pidf "$1")"
+	forget "$1" "$pid"
 }
 
 start() {

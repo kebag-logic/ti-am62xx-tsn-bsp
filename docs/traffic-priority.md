@@ -164,10 +164,12 @@ What no AVB stack leads to:
 
 - Both loops end and close their AF_XDP sockets first. Then `milan-mediad` puts back what it changed for them: the interrupts, the NAPIs and the kernel threads' priorities.
 - From then on the NAPI threads on CPU 0 take the streams that still come in, and CPU 0 is full.
-- So the last thread of `milan-mediad` moves to the talker's CPU (`AVB_RT_CPU`), which is free by then. There it gives the process's memory back. A start without the loops keeps all CPUs.
+- So at its last exit the last thread of `milan-mediad` tries to move to the talker's CPU (`AVB_RT_CPU`), and gives the process's memory back there.
+- The talker's loop has left that CPU by then. It need not be empty: a NAPI thread or another program may run there. A thread that may not move ends where it is.
+- A `milan-mediad` that starts again keeps all its CPUs.
 - A daemon still there 3 s after SIGTERM is killed. `milan-bridge.sh` logs that as an error (`still present after 3 s: SIGKILL sent`).
 - One still there 1 s after that is logged too (`is still there 1 s after the SIGKILL`). Both times go by the clock.
-- A daemon is gone once all its threads have ended, also if `init` has not cleared it yet.
+- A daemon is gone once all its threads have ended, also if `init` has not cleared it yet. Its PID file goes with it: the number may soon be another program's.
 - The next start puts its changes back once it has ended. While it is still there, that start runs without the loops, and the settings first found stay recorded.
 
 **How to modify.** The times are in `halt()`, and what counts as gone in `runs()`, both in [`milan-bridge.sh`](../milan-linux/scripts/milan-bridge.sh). `proc_runs.h` has the same rule for the C code. Run `check-bridge-args` and `check-loops-undo`.

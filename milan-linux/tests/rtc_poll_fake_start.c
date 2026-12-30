@@ -237,8 +237,12 @@ int __wrap_pthread_attr_setinheritsched(pthread_attr_t *a, int inherit)
 	return 0;
 }
 
+// a thread that moves itself (pid 0) is the last one, at the end
 int __wrap_sched_setaffinity(pid_t pid, size_t size, const cpu_set_t *cpus)
 {
+	if (pid == 0) {
+		look("moved");
+	}
 	if (fault("confined")) {
 		errno = EPERM;
 		return -1;

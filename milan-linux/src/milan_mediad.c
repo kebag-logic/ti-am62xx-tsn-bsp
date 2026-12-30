@@ -1831,7 +1831,7 @@ static int run(int argc, char **argv)
 }
 
 // The last thread gives the process's memory back, 29 MB of it. At a stop CPU 0 is full while the streams still come in,
-// and there that took up to 9 s. The talker's CPU is free by then. One that may not go there ends where it is
+// and there that took up to 9 s. The talker's loop has left its CPU by then. One that may not go there ends where it is
 static void end_on_talker_cpu(void)
 {
 	cpu_set_t cpu;

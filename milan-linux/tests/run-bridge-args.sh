@@ -37,9 +37,8 @@ cat > "$TMP/bin/start-stop-daemon" <<'EOF'
 #!/bin/sh
 # -S ... -p PIDFILE -x EXE -- ARGS: the command line, and the loops' refusal and
 # the telemetry's setting in the environment, to $STUB_LOG, a stand-in's PID to
-# PIDFILE; -K ... -p PIDFILE: the stand-in ends. With a file "dies" beside the
-# log milan-mediad ends at once
-mode=$1; pidfile=; exe=
+# PIDFILE. With a file "dies" beside the log milan-mediad ends at once
+pidfile=; exe=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-p) pidfile=$2; shift 2 ;;
@@ -48,10 +47,6 @@ while [ $# -gt 0 ]; do
 	*) shift ;;
 	esac
 done
-if [ "$mode" = -K ]; then
-	kill "$(cat "$pidfile")"
-	exit 0
-fi
 {
 	printf '%s' "${exe##*/}"
 	for a in "$@"; do printf ' [%s]' "$a"; done
@@ -445,6 +440,9 @@ killed() {
 }
 sent='still present after 3 s'
 gone_late='is still there 1 s after the SIGKILL'
+# meanwhile each look at the date finds it 100 s on, as when the time is set: the graces do not go by it
+printf '#!/bin/sh\necho >> "%s"\necho $(($(wc -l < "%s") * 100))\n' "$TMP/looks" "$TMP/looks" > "$TMP/bin/date"
+chmod +x "$TMP/bin/date"
 # <name>: said and logged once, and the record put back after its end
 killed_once() {
 	has_lines "$TMP/$1.log" 1
@@ -461,6 +459,8 @@ says "stop, stuck: both errors in the log" \
 -t milan-bridge -p daemon.err milan-mediad (pid $pid) $sent: SIGKILL sent" "$(sort "$TMP/stuck.log")"
 says "stop, stuck: said" "milan-bridge: milan-mediad $sent, SIGKILL sent
 milan-bridge: milan-mediad $gone_late" "$(cat "$TMP/stuck.err")"
+says "stop, stuck: 3 s and then 1 s" "4 to 6 s" "$([ "$t" -ge 4 ] && [ "$t" -le 6 ] && echo "4 to 6 s" || echo "$t s")"
+rm "$TMP/bin/date"
 
 # its first thread has ended, which shows it in state Z: another may still hold the sound card
 killed thread thread 0 0
@@ -474,6 +474,33 @@ chmod +x "$TMP/bin/sleep"
 killed slow deaf 0 5
 rm "$TMP/bin/sleep"
 killed_once slow
+
+# another start writes its own PID during the wait: the one that was asked to end is waited for and killed, the new
+# one is left alone, and so is its file
+sleep 60 &
+other=$!
+{ sleep 1; echo "$other" > /run/avb/milan-mediad.pid; } &
+killed replaced deaf 0 0
+has_lines "$TMP/replaced.log" 1
+says "stop, replaced: one error in the log" "-t milan-bridge -p daemon.err milan-mediad (pid $pid) $sent: SIGKILL sent" "$(cat "$TMP/replaced.log")"
+says "stop, replaced: the new one runs, and its file is there" "0 $other" "$(kill -0 "$other" 2>/dev/null; echo $?) $(cat /run/avb/milan-mediad.pid 2>&1)"
+kill "$other"
+# <name>: a stop that finds it ended: its PID may be another program's by the next stop, so no file keeps it
+forgotten() {
+	stops "$1"
+	says "stop, $1: no PID file is left" "" "$(ls /run/avb/milan-mediad.pid 2>/dev/null)"
+	says "stop, $1: nobody is asked to end" "" "$(cat "$TMP/$1.err" "$TMP/$1.log")"
+}
+stands_in "ended before" ends 0 8
+kill "$pid"
+i=0
+while [ ! -s "$TMP/ended before.end" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+says "ended before the stop, not cleared: still in /proc" 0 "$(kill -0 "$pid" 2>/dev/null; echo $?)"
+forgotten "ended before"
+stands_in "gone before" ends 0 0
+kill "$pid"
+while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+forgotten "gone before"
 
 # it ends at the SIGTERM, but its parent has not cleared it: gone at once, no SIGKILL, no error
 stands_in ended ends 0 8
