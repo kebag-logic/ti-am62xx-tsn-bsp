@@ -64,7 +64,7 @@ Some of these need a developer kernel, built with [`KL_DEVELOPER=1`](build/confi
 
 A release kernel has no perf events, debugfs or `schedstat`, so those parts stay off there. [USB discontinuity diagnostics](media-diagnostics.md) reads the USB tables.
 
-The image has no dashboard, web server or metrics exporter.
+The image has no dashboard or web server. Its metrics exporter starts only with [the diagnostics switch](developer/diag-switch.md) on.
 
 ## What can break
 
