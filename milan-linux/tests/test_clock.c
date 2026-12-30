@@ -290,7 +290,7 @@ static void test_return_has_a_limit(void)
 	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now);
 	media_ref_hold(&r, HOLD_ON);
 	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now += 100000000);
-	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now += 10 * MEDIA_CLOCK_LOSS_NS);
+	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now += 10ll * MEDIA_CLOCK_LOSS_NS);
 	check("a hold: the domain locked, without a limit", mc.hold == HOLD_ON && media_clock_domain_locked(&mc) && mc.epoch == 1, "");
 	media_ref_point(&r, true, false, now, 0);
 	media_clock_follow(&mc, MEDIA_CLOCK_CRF, &r, now + MEDIA_CLOCK_LOSS_NS - 1);

@@ -25,18 +25,21 @@
 #define LOCKED_MS 10u                   // silent and shown locked no longer than an interruption takes to be one
 #define PLACED_AGO_NS NS_S              // playout.c: a miss this long after the last placement is placed again at once
 
-// what befalls single PDUs while tu is set, counted from its first
+// what befalls single PDUs while tu is set, counted from its first; without tu, from the new grandmaster on
 enum oddity {
 	NONE,
 	LOST_1, LOST_12, LOST_15_APART, LOST_25,
 	LOST_AT_BOARD_STEP,             // the 11 around the board's step, 0.5 s after the talker's
 	GAP_20_MS,                      // no PDU, longer than an interruption
+	LOST_100,                       // 1 s after the first: 12.5 ms, just longer than one
+	NUMBERS_81_ON,                  // sequence_num goes on 81 further, 1 s after the first: as if 81 were lost
 	REPEATED_1, REPEATED_300,       // each sent twice
 	SWAPPED,                        // two PDUs, the later one first
 	CLEAR_1, CLEAR_24, CLEAR_HALF,  // tu not set on the second, on 24 in a row, on every other one
 	MR_TOGGLED, MR_FIRST,           // later on, or at the talker's step, as this board's own talker does
 	MR_RENUMBERED,                  // toggled, and sequence_num starts at 0 again, after 126
 	STOPS, UNBOUND,                 // no PDU any more, or the input unbound, 1 s after the first
+	UNBOUND_LATE,                   // unbound 16.5 s after it: the hold is lost by then
 	RETURNS,                        // no PDU from 1 s to 17 s after the first
 };
 
@@ -56,6 +59,8 @@ struct change {
 	double ppm;                     // the board's gPTP runs this much off the talker's meanwhile
 	unsigned ppm_ms[2];
 	enum oddity oddity;
+	bool second;                    // the stream is the second of two inputs, the first one's talker steps with it
+	unsigned from_ms;               // counted from here on, 0: STEADY
 	unsigned source;                // CLOCK_SOURCE
 	// what the rule of #370 allows
 	unsigned silent_ms;
@@ -68,6 +73,7 @@ struct change {
 
 struct fate {
 	bool lost, twice, clear, mr, renumbered, first, second;
+	uint8_t skipped;                // the numbers left out
 };
 
 static struct fate fate_of(enum oddity o, uint64_t k)
@@ -81,6 +87,8 @@ static struct fate fate_of(enum oddity o, uint64_t k)
 	case LOST_25: f.lost = k >= 800u && k < 825u; break;
 	case LOST_AT_BOARD_STEP: f.lost = k >= 3995u && k < 4006u; break;
 	case GAP_20_MS: f.lost = k >= 800u && k < 960u; break;
+	case LOST_100: f.lost = k >= 8000u && k < 8100u; break;
+	case NUMBERS_81_ON: f.skipped = k == 8000u ? 81u : 0u; break;
 	case REPEATED_1: f.twice = k == 800u; break;
 	case REPEATED_300: f.twice = k >= 800u && k < 1100u; break;
 	case SWAPPED: f.first = k == 800u; f.second = k == 801u; break;
@@ -92,7 +100,7 @@ static struct fate fate_of(enum oddity o, uint64_t k)
 	case MR_RENUMBERED: f.mr = f.renumbered = k == 1599u; break;    // the PDU after sequence_num 126
 	case STOPS: f.lost = k >= 8000u; break;
 	case RETURNS: f.lost = k >= 8000u && k < 17u * 8000u; break;
-	case UNBOUND: break;            // the board's own doing (change_run)
+	case UNBOUND: case UNBOUND_LATE: break; // the board's own doing (change_run)
 	}
 	return f;
 }
@@ -121,7 +129,9 @@ static void changed_pdu(const struct change *c, struct talker *t)
 {
 	const uint64_t k = t->sent;
 	const bool in_tu = within(k, c->tu_ms);
-	const struct fate f = in_tu ? fate_of(c->oddity, k - MS(c->tu_ms[0])) : (struct fate){0};
+	const bool has_tu = c->tu_ms[1] != 0u;
+	const uint64_t first = MS(has_tu ? c->tu_ms[0] : c->gm_ms);
+	const struct fate f = in_tu || (!has_tu && k >= first) ? fate_of(c->oddity, k - first) : (struct fate){0};
 	if (f.lost) {
 		t->seq++;
 		t->s += 6;
@@ -135,6 +145,7 @@ static void changed_pdu(const struct change *c, struct talker *t)
 		assert(t->seq == 127u);
 		t->seq = 0;
 	}
+	t->seq = (uint8_t)(t->seq + f.skipped);
 	for (unsigned copy = 0; copy < (f.twice ? 2u : 1u); ++copy) {
 		if (copy != 0u) {
 			out_of_turn(t, -1);
@@ -149,6 +160,21 @@ static void changed_pdu(const struct change *c, struct talker *t)
 	}
 }
 
+// and all of them that have arrived by true_ns
+static void changed_pdus(const struct change *c, struct talker *t, int64_t true_ns)
+{
+	for (;;) {
+		const uint32_t keep = t->rng;
+		const int64_t a = arrival_of(t);
+		if (a > true_ns) {
+			t->rng = keep;
+			return;
+		}
+		t->last_arrival = a;
+		changed_pdu(c, t);
+	}
+}
+
 struct heard {
 	uint64_t silent, silent_locked; // ticks
 	uint32_t interrupted, unlocked;
@@ -160,24 +186,36 @@ struct heard {
 	bool held;                      // at the end a hold still shows: the input's, its reference's or the clock's
 };
 
+// when the board unbinds the input, 0: it stays bound
+static uint64_t unbound_at(const struct change *c)
+{
+	return c->oddity == UNBOUND ? MS(c->tu_ms[0] + 1000u) : c->oddity == UNBOUND_LATE ? MS(c->tu_ms[0] + 16500u) : 0u;
+}
+
 static struct heard change_run(const struct change *c)
 {
-	const unsigned runs[1] = {8};
-	setup(1, runs);
+	const unsigned runs[2] = {8, 8};
+	setup(c->second ? 2u : 1u, runs);
 	ls.cfg.early_ns = MILAN_LISTENER_BUFFER_NS;     // as milan-mediad sets it
 	reset_talkers();
 	clock_source = c->source;
 	dpb.clock_source = c->source;
-	struct talker *t = &tk[0];
-	talker_start(t, 1, REFERENCE_SID, REFERENCE_DMAC, 4, 0.0);
+	talker_start(&tk[0], 1, REFERENCE_SID, REFERENCE_DMAC, 4, 0.0);
 	if (c->source == MEDIA_CLOCK_CRF) {
-		crf = (struct crf_ref){.on = true, .of = t};
+		crf = (struct crf_ref){.on = true, .of = &tk[0]};
 	}
 	sink_set(0, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
 	expect_usb(0, 4, 1);
+	if (c->second) {
+		talker_start(&tk[1], 2, OTHER_SID, OTHER_DMAC, 8, 0.0);
+		sink_set(1, OTHER_SID, OTHER_DMAC, FMT_8CH);
+		expect_usb(8, 8, 2);
+	}
 
-	const struct input *in = &st.in[0];
-	const uint64_t from = c->tu_ms[0] == 0u && c->tu_ms[1] != 0u ? MS(100) : STEADY;
+	const unsigned k = c->second ? 1u : 0u;
+	const struct input *in = &st.in[k];
+	const struct usb_ch *out = &usb[in->offset];
+	const uint64_t from = c->from_ms != 0u ? MS(c->from_ms) : STEADY;
 	struct heard h = {0};
 	uint32_t interrupted0 = 0, unlocked0 = 0;
 	uint64_t restarts0 = 0;
@@ -196,26 +234,19 @@ static struct heard change_run(const struct change *c)
 		if (n == MS(c->gm_ms)) {
 			dpb.gm_id++;
 		}
-		if (c->oddity == UNBOUND && n == MS(c->tu_ms[0]) + SEC) {
+		if (n == unbound_at(c)) {
 			dpb.sinks[0].bound = dpb.sinks[0].listening = 0;
 			follow(&ls, &st);
 		}
 		rig_pass(true_ns);
 		media_clock_read(&mc, &ls.clock);
 		crf_send(true_ns);
-		for (;;) {
-			const uint32_t keep = t->rng;
-			const int64_t a = arrival_of(t);
-			if (a > true_ns) {
-				t->rng = keep;
-				break;
-			}
-			t->last_arrival = a;
-			changed_pdu(c, t);
+		for (unsigned i = 0; i <= k; ++i) {
+			changed_pdus(c, &tk[i], true_ns);
 		}
 		interruptions(&ls, &st, now_ns);
 		const bool ran = wrun;
-		const uint64_t frames = usb[0].frames;
+		const uint64_t frames = out->frames;
 		writer(now_ns);
 		if (!ran && wrun) {
 			placed = true_ns;
@@ -223,12 +254,12 @@ static struct heard change_run(const struct change *c)
 			wresume = now_ns;
 		}
 		if (n == from) {
-			interrupted0 = q(0, MILAN_SI_STREAM_INTERRUPTED);
-			unlocked0 = q(0, MILAN_SI_MEDIA_UNLOCKED);
+			interrupted0 = q(k, MILAN_SI_STREAM_INTERRUPTED);
+			unlocked0 = q(k, MILAN_SI_MEDIA_UNLOCKED);
 			restarts0 = mc.restarts;
-			h.slips = usb[0].slips;
+			h.slips = out->slips;
 		}
-		h.playing = usb[0].frames != frames;
+		h.playing = out->frames != frames;
 		if (n >= from && !h.playing) {
 			h.silent++;
 			h.silent_locked += in->rep.locked ? 1u : 0u;
@@ -239,7 +270,7 @@ static struct heard change_run(const struct change *c)
 			follow(&ls, &st);
 		}
 		if (n % 400u == 0u) {
-			milan_obs_close(&st.in[0].obs, &st.in[0].rep.milan, -1);
+			milan_obs_close(&st.in[k].obs, &st.in[k].rep.milan, -1);
 			report_interval(&ls, &st);
 		}
 		if (n % 800u == 0u) {
@@ -247,11 +278,11 @@ static struct heard change_run(const struct change *c)
 					   clock_source >= MEDIA_CLOCK_AAF0 ? &refs[1] : NULL, now_ns);
 		}
 	}
-	h.interrupted = q(0, MILAN_SI_STREAM_INTERRUPTED) - interrupted0;
-	h.unlocked = q(0, MILAN_SI_MEDIA_UNLOCKED) - unlocked0;
+	h.interrupted = q(k, MILAN_SI_STREAM_INTERRUPTED) - interrupted0;
+	h.unlocked = q(k, MILAN_SI_MEDIA_UNLOCKED) - unlocked0;
 	h.restarts = mc.restarts - restarts0;
-	h.slips = usb[0].slips - h.slips;
-	h.wrong = usb[0].wrong;
+	h.slips = out->slips - h.slips;
+	h.wrong = out->wrong;
 	h.locked = in->rep.locked;
 	h.domain = media_clock_domain_locked(&mc);
 	h.held = in->rep.hold != HOLD_NONE || in->rep.hold_reason != 0u || refs[1].hold != HOLD_NONE || mc.hold != HOLD_NONE;
@@ -263,6 +294,11 @@ static struct heard change_run(const struct change *c)
 
 static bool as_ruled(const struct change *c, const struct heard *h)
 {
+	// once the hold is lost, a domain that has no other source stays unlocked
+	const uint64_t lost_for = c->gone && c->lost ? MS(c->secs * 1000u - c->tu_ms[0] - 15200u) : 0u;
+	if (h->domain_unlocked < lost_for) {
+		return false;
+	}
 	if (c->gone) {
 		return !h->playing && !h->locked && !h->held && h->unlocked == 1u && h->restarts <= c->restarts &&
 		       h->domain == (c->source == MEDIA_CLOCK_INTERNAL);
@@ -284,6 +320,7 @@ static bool as_ruled(const struct change *c, const struct heard *h)
 #define UNCERTAIN_LATER .tu_ms = {5500, 7500}   // at 5.5 s
 #define AWAY(ns_) .talker = {.at_ms = 5000, .ns = (ns_), .until_ms = 7000}
 #define BOTH(ns_, talker_ms, board_ms) .talker = {.at_ms = (talker_ms), .ns = (ns_)}, .board = {.at_ms = (board_ms), .ns = (ns_)}
+#define AWAY_3_S(ns_) .talker = {.at_ms = 5000, .ns = (ns_), .until_ms = 8000}
 #define ONE_BREAK .silent_ms = 10, .interrupted = 1
 static const struct change changes[] = {
 	// 1. a change: both take the new time, one after the other
@@ -306,6 +343,15 @@ static const struct change changes[] = {
 	{.what = "the talker's stamps 0.5 ms less far ahead from then on", .secs = 14, UNCERTAIN, .talker = {.at_ms = 5000, .ns = -500000}, .silent_ms = 1, .interrupted = 1},
 	{.what = "both -0.9 ms at once, which the playout takes in its stride", .secs = 14, UNCERTAIN, BOTH(-900000, 5000, 5000), .silent_ms = 1, .interrupted = 1},
 	{.what = "another grandmaster, the talker away without tu", .secs = 14, .gm_ms = 5000, AWAY(NS_S), .silent_ms = 1},
+	// a break in the hold does not end it, though nothing in the PDUs says that their time is uncertain. Placed where
+	// there is room after it, the stream slips once more when its timestamps place it again
+	{.what = "another grandmaster, the talker away, 100 PDUs lost", .secs = 15, .gm_ms = 5000, AWAY_3_S(NS_S), .oddity = LOST_100, .silent_ms = 13, .interrupted = 2, .unlocked = 1},
+	{.what = "another grandmaster, the talker behind, 100 PDUs lost", .secs = 15, .gm_ms = 5000, AWAY_3_S(-NS_S), .oddity = LOST_100, .silent_ms = 13, .interrupted = 2, .unlocked = 1},
+	{.what = "another grandmaster, the talker away, 81 numbers left out", .secs = 15, .gm_ms = 5000, AWAY_3_S(NS_S), .oddity = NUMBERS_81_ON, .silent_ms = 11, .interrupted = 2, .unlocked = 1},
+	// the board's time was uncertain already when the input locked: a step after that is another change
+	{.what = "-1 s, the board first, 1.5 s after another grandmaster", .secs = 12, .gm_ms = 20, .from_ms = 500, .tu_ms = {2000, 4000}, BOTH(-NS_S, 2000, 1500), ONE_BREAK},
+	// not cured: from about -1.02 to -1.14 ms, two inputs at once, a short pause more and two counts too many (media.md)
+	{.what = "both -1.1 ms at once, the second of two inputs", .secs = 14, UNCERTAIN, BOTH(-1100000, 5000, 5000), .second = true, .silent_ms = 2, .interrupted = 3},
 	// 2. the talker away from the board's time for 2 s, and back
 	{.what = "stamps 1 s ahead", .secs = 12, UNCERTAIN, AWAY(NS_S)},
 	{.what = "stamps 1 s behind", .secs = 12, UNCERTAIN, AWAY(-NS_S)},
@@ -329,6 +375,7 @@ static const struct change changes[] = {
 	{.what = "the talker stops in the hold, its stream the clock source", .secs = 25, .tu_ms = {5000, 25000}, .oddity = STOPS, .source = AAF, .gone = true, .restarts = 1},
 	{.what = "the input unbound in the hold", .secs = 25, UNCERTAIN, .oddity = UNBOUND, .gone = true},
 	{.what = "the input unbound in the hold, the clock source", .secs = 25, UNCERTAIN, .oddity = UNBOUND, .source = AAF, .gone = true, .restarts = 1},
+	{.what = "unbound once the hold is lost, the clock source", .secs = 30, .tu_ms = {5000, 25000}, .oddity = UNBOUND_LATE, .source = AAF, .gone = true, .lost = true, .restarts = 1},
 	{.what = "the talker away for 16 s in the hold: another one after it", .secs = 25, .tu_ms = {5000, 23000}, .oddity = RETURNS, .silent_ms = 16010, .interrupted = 1, .unlocked = 1},
 	// the clock source with tu alone: the domain stays locked, and its rate is measured again after it
 	{.what = "tu alone, the stream the clock source", .secs = 20, UNCERTAIN, .source = AAF, .restarts = 1},
@@ -344,8 +391,8 @@ static const struct change changes[] = {
 	{.what = "near stamps, 300 PDUs repeated", .secs = 12, UNCERTAIN, .oddity = REPEATED_300},
 	{.what = "1 s ahead, 300 PDUs repeated", .secs = 12, UNCERTAIN, AWAY(NS_S), .oddity = REPEATED_300},
 	// 4. tu from the first PDU, and for long
-	{.what = "tu from the first PDU for ever, near stamps", .secs = 12, .tu_ms = {0, 12000}},
-	{.what = "tu from the first PDU for ever, 40 ppm apart", .secs = 70, .tu_ms = {0, 70000}, .ppm = 40, .ppm_ms = {1, 70000}, .silent_ms = 2, .interrupted = 1},
+	{.what = "tu from the first PDU for ever, near stamps", .secs = 12, .tu_ms = {0, 12000}, .from_ms = 100},
+	{.what = "tu from the first PDU for ever, 40 ppm apart", .secs = 70, .tu_ms = {0, 70000}, .from_ms = 100, .ppm = 40, .ppm_ms = {1, 70000}, .silent_ms = 2, .interrupted = 1},
 	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1, .lost = true},
 	{.what = "tu for 20 s, the stream the clock source", .secs = 35, .tu_ms = {5000, 25000}, .source = AAF, .unlocked = 1, .lost = true, .restarts = 1, .domain_ms = 10500},
 	{.what = "tu for 5 s, the board 50 ppm off meanwhile", .secs = 20, .tu_ms = {5000, 10000}, .ppm = 50, .ppm_ms = {5000, 10000}, .silent_ms = 1},

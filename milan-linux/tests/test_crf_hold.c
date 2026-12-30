@@ -114,20 +114,26 @@ struct change {
 	unsigned secs;
 	unsigned tu_ms[2];
 	struct step talker, board;
-	unsigned lost_ms;               // the PDU of this time is lost
+	unsigned lost_ms, lost_n;       // so many PDUs from this time on are lost, 0: one
 	int64_t jitter_ns;              // every other stamp is this much late
 	unsigned stops_ms;              // the talker's last PDU, 0: it goes on
 	unsigned unbound_ms;            // the input unbound, 0: it stays
 	unsigned bound_ms;              // bound only then, and counted from there, 0: from the start
 	unsigned gm_ms;                 // another grandmaster then, 0: none
 	bool caught;                    // the board steps while a PDU waits in the handoff
-	unsigned unlocked;              // MEDIA_UNLOCKED, by the rule of #370
+	unsigned unlocked, interrupted; // MEDIA_UNLOCKED and STREAM_INTERRUPTED, by the rule of #370
 	unsigned domain_ms;             // the clock domain unlocked, at most
 };
 
 static int64_t stepped(const struct step *s, unsigned ms)
 {
 	return s->at_ms != 0u && ms >= s->at_ms && (s->until_ms == 0u || ms < s->until_ms) ? s->ns : 0;
+}
+
+static bool lost(const struct change *c, unsigned ms)
+{
+	const unsigned n = c->lost_n != 0u ? c->lost_n : 1u;
+	return (c->lost_ms != 0u && ms >= c->lost_ms && ms < c->lost_ms + 2u * n) || (c->stops_ms != 0u && ms > c->stops_ms);
 }
 
 // the talker's PDU of this moment, handed over 0.2 ms after it left; the board steps by `caught` before it is taken
@@ -177,7 +183,7 @@ static struct seen change_run(const struct change *c)
 		board_time(c->caught ? was : is, !c->caught && is != was);
 		dp.gm_id += ms == c->gm_ms ? 1u : 0u;
 		dp.sinks[4].bound = dp.sinks[4].listening = ms >= c->bound_ms && (c->unbound_ms == 0u || ms < c->unbound_ms);
-		if (ms % 2u == 0u && ms != c->lost_ms && (c->stops_ms == 0u || ms <= c->stops_ms)) {
+		if (ms % 2u == 0u && !lost(c, ms)) {
 			crf_pdu_of(c, ms, (uint8_t)(ms / 2u), c->caught && is != was ? is : 0);
 		} else {
 			crf_rx_step(&x);
@@ -228,6 +234,11 @@ static const struct change changes[] = {
 	{.what = "near stamps, 1 PDU lost", .secs = 12, UNCERTAIN, .lost_ms = 6000},
 	{.what = "another grandmaster, stamps 1 s ahead without tu", .secs = 14, .gm_ms = 5000, .talker = {5000, 7000, NS_S}},
 	{.what = "bound 1.85 s after another grandmaster", .secs = 14, .gm_ms = 4150, .bound_ms = 6000, .domain_ms = 400},
+	// a break in the hold does not end it, with tu in the PDUs or without: the domain does not unlock
+	{.what = "tu for 2 s, 8 PDUs lost in it", .secs = 14, UNCERTAIN, .lost_ms = 6000, .lost_n = 8, .unlocked = 1, .interrupted = 1},
+	{.what = "another grandmaster, stamps 1 s ahead for 3 s, 8 PDUs lost", .secs = 15, .gm_ms = 5000, .talker = {5000, 8000, NS_S}, .lost_ms = 6000, .lost_n = 8, .unlocked = 1, .interrupted = 1},
+	// bound in the 2 s after another grandmaster: a step after the lock is another change
+	{.what = "-1 s, the board first, bound 1 s after another grandmaster", .secs = 14, .gm_ms = 1000, .bound_ms = 2000, .tu_ms = {3100, 5100}, BOTH(-NS_S, 3100, 2600), .domain_ms = 400},
 	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1, .domain_ms = 10500},
 	{.what = "the talker stops in the hold", .secs = 25, UNCERTAIN, .stops_ms = 6000},
 	{.what = "the input unbound in the hold", .secs = 25, UNCERTAIN, .unbound_ms = 6000},
@@ -240,7 +251,9 @@ static bool as_ruled(const struct change *c, const struct seen *s)
 		return !s->locked && !s->domain && !s->held && s->unlocked == 1u && s->restarts == 1u &&
 		       s->interrupted == (c->stops_ms != 0u ? 1u : 0u);
 	}
-	return s->unlocked == c->unlocked && s->interrupted == 0u && s->locked && s->rate_ppb <= RATE_PPB && s->restarts <= 1u &&
+	// one restart for the change, and the first one of an input bound while it is watched
+	const unsigned restarts = c->bound_ms != 0u && c->tu_ms[1] != 0u ? 2u : 1u;
+	return s->unlocked == c->unlocked && s->interrupted == c->interrupted && s->locked && s->rate_ppb <= RATE_PPB && s->restarts <= restarts &&
 	       s->domain && s->domain_unlocked_ms <= c->domain_ms && (!s->held || c->secs < 14u) &&
 	       (s->clock_held_ms != 0u) == (c->tu_ms[1] != 0u || (c->gm_ms != 0u && c->bound_ms == 0u));
 }
@@ -263,9 +276,9 @@ int main(int argc, char **argv)
 			       (unsigned long long)s.restarts, s.domain_unlocked_ms / 1e3, s.clock_held_ms / 1e3,
 			       (long long)s.rate_ppb, s.locked ? "locked" : "unlocked", s.held ? ", HELD" : "", ok ? "" : "  <- not as ruled");
 		} else {
-			printf("[%s] %s: unlocked for %.3f s, MEDIA_UNLOCKED %u (%u), STREAM_INTERRUPTED %u, clock restarts %llu, the domain "
+			printf("[%s] %s: unlocked for %.3f s, MEDIA_UNLOCKED %u (%u), STREAM_INTERRUPTED %u (%u), clock restarts %llu, the domain "
 			       "unlocked for %.3f s and holding for %.1f s, rate shown at most %lld ppb off, at the end %s, %s\n",
-			       ok ? "PASS" : "FAIL", c->what, s.unlocked_ms / 1e3, s.unlocked, c->unlocked, s.interrupted,
+			       ok ? "PASS" : "FAIL", c->what, s.unlocked_ms / 1e3, s.unlocked, c->unlocked, s.interrupted, c->interrupted,
 			       (unsigned long long)s.restarts, s.domain_unlocked_ms / 1e3, s.clock_held_ms / 1e3,
 			       (long long)s.rate_ppb, s.locked ? "locked" : "unlocked", s.held ? "in a hold" : "in no hold");
 		}
