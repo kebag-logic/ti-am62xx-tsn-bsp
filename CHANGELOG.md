@@ -21,6 +21,8 @@ Hosts see USB device revision 41.01 (`0x4101`).
 - Two late words still do ([which](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)).
 - At start, a missed read of the DP83867's register 9 is no longer written back. It could select a test mode of the chip ([how](docs/link-policy.md#the-training-at-probe-and-register-9)). Shown on a model.
 - An RTL8211F's RGMII delays, and each bit that its set-up may change by a bad read, are read back twice before eth0 opens ([how](docs/integrator/porting-rtl8211f.md#what-the-driver-adds)). Untested on hardware.
+- One bad read of a polled RTL8211F no longer drops its link or gives it a wrong speed ([how](docs/integrator/porting-rtl8211f.md#a-bad-read-does-not-change-the-link)). Untested on hardware.
+- Two ends that want the same role, master or slave, no longer stop an RTL8211F's port: the link comes once one end is set right. Untested on hardware.
 
 ### Stopping the audio service
 

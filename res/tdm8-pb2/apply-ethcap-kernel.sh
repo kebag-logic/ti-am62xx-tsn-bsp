@@ -121,6 +121,8 @@
 #   0065  RTL8211F: PHYCR1, PHYCR2 and the two registers with the RGMII delays are noted at the reset; after the
 #         set-up (0060) each has the device tree's settings and every other bit as noted, whatever single read was
 #         bad; then two software resets, as one can get lost, and one more look; shown on a model only
+#   0066  RTL8211F, polled: the link's six registers are read as one set, and a change counts only if a second set
+#         says the same; a failed choice of master and slave stops the PHY no more; shown on a model only
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k

@@ -192,37 +192,89 @@ The second line can also mean another chip that answers badly. The third can als
 
 So compare the cap's revision with [the setting](../network/phy-at-boot.md#if-the-phy-is-refused) before you believe either one.
 
+## A bad read does not change the link
+
+The processor drives the MDIO bus by software. A read that the PHY does not answer gives all ones, and nothing says that it failed.
+
+The kernel looks at the PHY once a second. One bad read there could drop the link.
+
+It could also give the processor's port a wrong speed, which stays while the link is up.
+
+Kernel patch [0066](../../res/tdm8-pb2/ethcap-patches/0066-realtek-rtl8211f-polled-reads-confirmed.patch) has one rule against it:
+
+> **A change counts only if two readings running say the same.** A reading is all six registers of the link, or it is void.
+
+```mermaid
+flowchart TD
+    Poll[One poll a second: read all six registers] --> Same{As the kernel knows it?}
+    Same -->|yes| Done[Nothing to do]
+    Same -->|no, or void| Again[Read all six once more, at once]
+    Again --> Equal{The same as the first reading?}
+    Equal -->|yes| Take[The change counts]
+    Equal -->|no| Up{Is the link up?}
+    Up -->|no| Stay[It stays down]
+    Up -->|yes| Deny{Do both readings deny it?}
+    Deny -->|yes| Down[The link goes down]
+    Deny -->|no| Keep[It stays up, three polls long at most]
+```
+
+*Most polls end at "Nothing to do", after six reads.*
+
+What you may see:
+
+| What happens | What the link does |
+|---|---|
+| one bad read | nothing; a change beside it is seen one second later at most |
+| another speed or duplex | down for one second, then up with the new one |
+| lost and back within a second, at the same speed | it stays up |
+| the PHY answers no more | down after three seconds |
+| two bad readings that are equal | taken for the link; the next good one puts it right |
+
+**Both ends forced to the same role**, both master or both slave, give no link. Before, the kernel also gave the port up until eth0 was opened again.
+
+Now `ethtool eth0` shows `resolution error` as the role, `dmesg` has one line, and the link comes as soon as one end is set right.
+
+`ethtool --phy-statistics eth0` has one counter, `link_change_not_confirmed`. It counts polls whose first reading was void or showed a change that the second one did not.
+
+If the link went down although the cable was in, `dmesg` says why: `two readings deny the link`, or `link not readable at three polls`.
+
+A few counts in an hour are bad reads, or losses shorter than a second, that did no harm. Note them in the soak's result.
+
 ## First boot
 
 1. `dmesg | grep -i rtl8211f` names the driver, with no `wrong device tree` and no `not read at probe` line.
 2. `ethtool eth0` shows 1000 Mb/s, full duplex.
 3. `avb-link.sh check` passes with the link up: PAUSE and EEE off, read at the PHY.
 4. The same with a partner that offers EEE: `ethtool --show-eee eth0` says it is not active. Then close and open eth0 and look once more.
-5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, close and open eth0 once, then try another cable and partner.
-6. An MDIO soak under load, before the board is called supported.
-7. The gPTP latency, measured at both speeds. Until then its clock is off by an unknown amount.
-
-If the errors go away after eth0 is opened again, a write to the chip may have been lost: note it for [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, try another cable and partner first.
+6. Pull the cable and put it back twenty times, at 1000 and at 100 Mb/s. Each time the link must come up once.
+7. An MDIO soak under load, before the board is called supported. Note the counter [above](#a-bad-read-does-not-change-the-link) before and after it: with no cable touched it stays at 0.
+8. The gPTP latency, measured at both speeds. Until then its clock is off by an unknown amount.
 
 If CRC errors stay in one direction with every cable and partner, check the RGMII delays. The chip's delay is on or off, without steps to tune.
 
+If the link comes up, drops and comes up again in step 6, please report it: the driver then believes the speed too early.
+
+If a software reset changes register `0x19`, `dmesg` has the line [above](#what-it-says). Please add it to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+
 ## What this PHY does not have yet
 
-The DP83867 has three functions that the RTL8211F does not have in 4.1.0 ([#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213)):
+The DP83867 has two functions that the RTL8211F does not have yet:
 
 | Missing | What you may see |
 |---|---|
-| Guards against a bad read of the link state | the link drops for a second, or it comes up at a wrong speed |
-| The reset of a PHY that stops answering | the link stays down until the chip answers again |
-| Training at probe | the link comes up later at boot |
+| The reset of a PHY that stops answering ([#391](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/391)) | no link, until eth0 is closed and opened |
+| Training at probe ([#386](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/386)) | the link comes up later at boot |
 
-**A wrong speed stays.** One bad read as the link comes up gives the processor's port that speed, until the link changes again. `ethtool eth0` may already show the right one.
-
-**What helps in both cases:** close and open eth0. That pulses the PHY's reset, if the tree names one, notes the register page again and sets the chip up again.
+**If a link does not come back:** close and open eth0. That pulses the PHY's reset, if the tree names one, and sets the chip up again.
 
 ```sh
 ip link set eth0 down && ip link set eth0 up
 ```
+
+**After a loss of the PHY's supply do the same, also if the link came back by itself.**
+
+The chip then runs with its reset values: EEE on, and maybe other delays.
 
 **A bad read during the set-up** can also refuse one opening. The next one starts from a reset chip. Without a reset line, that needs a power cycle.
 
@@ -232,14 +284,15 @@ On a board with a reset line that lasts until eth0 is closed and opened.
 
 ## Impact of a change
 
-**What can break.** A change to patch 0060 or 0065 touches RTL8211F boards only. The DP83867 has its own driver.
+**What can break.** A change to patch 0060, 0065 or 0066 touches RTL8211F boards only. The DP83867 has its own driver.
 
 **What to retest.** With a patched kernel tree as `KERNEL_DIR` and a new folder as `NEWDIR`:
 
 ```sh
 python3 validation/pb2-tsn/test-rtl8211f.py KERNEL_DIR NEWDIR
+python3 validation/pb2-tsn/test-rtl8211f-poll.py KERNEL_DIR NEWDIR
 ```
 
-The test is a model: it shows what the driver writes, not what the chip does. Repeat the first boot steps on the board.
+Both tests are models: they show what the driver writes, not what the chip does. Repeat the first boot steps on the board.
 
-**How to undo.** Remove patch 0065, then 0060, their test and its line in `local-ci.sh`, and rebuild the kernel.
+**How to undo.** Remove the patches, the newest first, with their tests and lines in `local-ci.sh`. Then rebuild the kernel.
