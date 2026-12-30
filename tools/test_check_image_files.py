@@ -4,10 +4,12 @@
 """Tests of check_image_files.py, and that every producer runs its final check on what it wrote.
 
 The final check reads real file systems with real tools: a test that needs one this host lacks (mtools, mke2fs,
-sfdisk, mksquashfs, zstd) says SKIPPED with its name. The release container has them all."""
+sfdisk, mksquashfs, zstd) says SKIPPED with its name. In CI it fails instead: a skip there would read as a pass.
+The release container has them all."""
 from pathlib import Path
 import bz2
 import contextlib
+import functools
 import gzip
 import hashlib
 import importlib.util
@@ -46,9 +48,23 @@ BIG = 300 * 1024        # over the 256 kB from which content is searched
 GRAFANA = b'github.com/grafana/grafana'
 
 
-def needs(*tools):
+def require(case, *tools):
+    """Skip this test if the host lacks one of the tools; in CI, fail it."""
     missing = [t for t in tools if shutil.which(t) is None]
-    return unittest.skipIf(missing, f'SKIPPED: no {", ".join(missing)} here')
+    if missing and os.environ.get('CI') == 'true':
+        case.fail(f'not run in CI: no {", ".join(missing)} here')
+    if missing:
+        case.skipTest(f'SKIPPED: no {", ".join(missing)} here')
+
+
+def needs(*tools):
+    def mark(test):
+        @functools.wraps(test)
+        def checked(self):
+            require(self, *tools)
+            test(self)
+        return checked
+    return mark
 
 
 def run(*args, env=None):
@@ -708,9 +724,7 @@ class SquashfsTests(Folder):
 class CardTests(Folder):
     def setUp(self):
         super().setUp()
-        for tool in ('mke2fs', 'debugfs', 'sfdisk', 'mkfs.vfat', 'mcopy', 'mdir'):
-            if shutil.which(tool) is None:
-                self.skipTest(f'SKIPPED: no {tool} here')
+        require(self, 'mke2fs', 'debugfs', 'sfdisk', 'mkfs.vfat', 'mcopy', 'mdir')
         self.boot = self.fat('boot.vfat', {'tiboot3.bin': b'r5'})
         self.root = self.ext4('root.ext4', self.tree({'usr/sbin/milan-ctrld': b'x'}))
 
