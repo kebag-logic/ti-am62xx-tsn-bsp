@@ -6,7 +6,7 @@
  *   https://github.com/kebag-logic/pocketbeagle2_tsn_eth_cape
  *   (documentation/revc_respin.md)
  *
- * REV C WAS NEVER BUILT. Read from the cap's design files.
+ * ONE REV C HAS RUN: it links at 1000 Mb/s. Audio is not tested yet. Read from the cap's design files.
  *
  * SPDX-FileCopyrightText: Copyright (c) 2026 Kebag-Logic
  *

@@ -8,17 +8,17 @@ Hosts see USB device revision 41.01 (`0x4101`).
 
 ### The Ethernet Cap's device tree
 
-- A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)). Untested on hardware.
+- A new card finds the fitted Ethernet Cap by its PHY's ID and boots that cap's tree ([which tree](docs/network/two-phys.md#which-tree-a-card-boots)). The choice of rev D is untested on hardware.
 - A card written with 4.1.0 or older keeps its boot script when it is updated.
 - For rev D, write such a card anew, or set `pb2_dtb` by hand once both slots hold that tree ([how](docs/network/two-phys.md#name-a-tree-by-hand)).
 - A named device tree that does not load, or has a wrong header, no longer stops the boot of a new card: it takes the default tree.
-- A device tree for the Ethernet Cap rev C, which was never built: named by hand.
+- A device tree for the Ethernet Cap rev C, named by hand. One cap has run: it links at 1000 Mb/s. Audio on it is not tested yet.
 
 ### Ethernet link and PHY
 
 - One missed MDIO read as the link changes no longer stops a DP83867 until eth0 is reopened ([how](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)). Shown on a model, not on a board.
 - A late word that shows a master/slave fault without the partner's offer of 1000 Mb/s no longer stops it either. Shown on a model.
-- Two late words still do ([which](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)).
+- Some late words still do ([which](docs/link-policy.md#a-missed-read-that-looks-like-a-fault)).
 - At start, a missed read of the DP83867's register 9 is no longer written back. It could select a test mode of the chip ([how](docs/link-policy.md#the-training-at-probe-and-register-9)). Shown on a model.
 - An RTL8211F's RGMII delays, and each bit that its set-up may change by a bad read, are read back twice before eth0 opens ([how](docs/integrator/porting-rtl8211f.md#what-the-driver-adds)). Untested on hardware.
 - One bad read of a polled RTL8211F no longer drops a steady link or gives it a wrong speed ([how](docs/integrator/porting-rtl8211f.md#a-bad-read-does-not-change-the-link)). Untested on hardware.

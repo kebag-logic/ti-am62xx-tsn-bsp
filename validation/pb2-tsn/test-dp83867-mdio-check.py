@@ -88,7 +88,8 @@ read again, checked against that PHYSTS. Checks:
   unreadable word adds one retry. A fault or error on retry propagates, otherwise the driver holds the link down.
   stat1000_table.py gives the driver's function every value at both reads, and compares it with genphy_read_lpa.
 - 0063: a fault bit without the partner's offer of 1000 Mb/s, bits 11 and 10, is no fault but a word read one bit late.
-  Two late words that have an offer bit, 0xf801 and 0x8803, still stop the PHY: the known limits.
+  Late words that have an offer bit still stop the PHY, the known limits: 0xf801, and register 5 of a partner that
+  offers PAUSE and no 100 Mb/s, as 0x8803 or 0x9803.
 - 0064, the training at probe, has its own test: test-boot-training.py.
 
 Fixtures are retained in WORKDIR.
@@ -495,6 +496,7 @@ NOT_ANSWERED = {                                 # polls that the link is held d
     'link back, all three STAT1000 0xffff': 1, 'link back, STAT1000 #2 misread as 0xfffe': 1,
     'link back, STAT1000 #2 0xffff, #3 0xfffe': 1, DROP: 1, CABLE_OUT: 1,
     'link back, STAT1000 #2 0xf001 (0x7800 a bit late)': 1, 'link back, STAT1000 #2 0xffff, #3 0xf001': 1,
+    'link back, STAT1000 #1 0xffff, #2 0xf001': 1,
     'link back, STAT1000 #2 0xf0ff (0x787f, 127 idle errors, a bit late)': 1,
     'link back, STAT1000 #2 0xf101 (0x7880, 128 idle errors, a bit late)': 1,
     'link back, STAT1000 #2 0x803f (register 13 a bit late)': 1, 'link back, STAT1000 #2 0x8003 (LPA a bit late)': 1,
@@ -503,8 +505,9 @@ STOPPED = {                                      # the error that stops the PHY
     'link back, STAT1000 #2 -EIO': -5, 'link back, STAT1000 #2 0xffff, #3 -EIO': -5,
     'link back, a real master/slave fault, cleared by its read': -67, 'link back, STAT1000 #1 0xffff, #2 a real fault': -67,
     'link back, a real fault with one idle error': -67, 'link back, a real fault, the partner offers 1000 half only': -67,
-    'link back, STAT1000 #2 0xf801 (0x7c00 a bit late)': -67,       # the two known limits
+    'link back, STAT1000 #2 0xf801 (0x7c00 a bit late)': -67,       # the known limits
     'link back, STAT1000 #2 0x8803 (LPA with PAUSE a bit late)': -67,
+    'link back, STAT1000 #2 0x9803 (LPA with both PAUSE bits a bit late)': -67,
     'link back, STAT1000 #2 0xffff, #3 a real fault': -67,
     'link back, STAT1000 #2 0xffff, with an interrupt': -67}
 SPEED_UNKNOWN, DUPLEX_UNKNOWN, ROLE_UNKNOWN = '-1', '255', '1'
@@ -565,15 +568,19 @@ print(f'PASS dp83867: STAT1000 not answered or misread: held down for that poll,
 UNREAD = ('\treturn stat >= 0 && stat & LPA_1000MSFAIL &&\n\t       (stat & DP83867_STAT1000_RESERVED ||\n'
           '\t\t!(stat & (LPA_1000FULL | LPA_1000HALF)));\n')
 AGAIN = '\t\theld = true;\n\t\tstat = phy_read(phydev, MII_STAT1000);\n'
+UNREAD_FIRST = '\tif (dp83867_stat1000_unread(stat)) {\n'
 FAILED = '\tif (stat & LPA_1000MSFAIL && !dp83867_stat1000_unread(stat)) {\n'
 POLLED = '\t      dp83867_genphy_read_status(phydev, status) :\n\t      genphy_read_status(phydev);\n'
 for number, (what, old, new, fails) in enumerate((
         ('no second read', AGAIN, '\t\theld = true;\n', '#3 a real fault'),
         ('0xffff taken for a fault', UNREAD, '\treturn false;\n', 'STAT1000 #2 0xffff'),
-        ('the second value decides', '\tif (dp83867_stat1000_unread(stat)) {\n', '\tif (stat >= 0 && stat & LPA_1000MSFAIL) {\n',
+        ('the second value decides', UNREAD_FIRST, '\tif (stat >= 0 && stat & LPA_1000MSFAIL) {\n',
          'cleared by its read'),
         ('the reserved bits not looked at', UNREAD, '\treturn stat == 0xffff;\n', 'misread as 0xfffe'),
         ("the partner's offer not looked at", UNREAD, UNREAD.replace(OFFER, 'false'), '0xf001 (0x7800 a bit late)'),
+        ('a fault, if the role read saw one too', UNREAD_FIRST,
+         '\tif (stat >= 0 && phydev->master_slave_state == MASTER_SLAVE_STATE_ERR && stat & LPA_1000MSFAIL &&\n'
+         '\t    !(stat & DP83867_STAT1000_RESERVED))\n\t\treturn -ENOLINK;\n' + UNREAD_FIRST, '#1 0xffff, #2 0xf001'),
         ('1000 half duplex not taken for an offer', UNREAD, UNREAD.replace(' | LPA_1000HALF', ''), '1000 half only'),
         ('a fault only as 0x8000', FAILED, '\tif (stat == LPA_1000MSFAIL) {\n', 'cleared by its read'),
         ('a fault only without idle errors', FAILED, FAILED.replace('stat & LPA_1000MSFAIL &&', '(stat & 0x80ff) == LPA_1000MSFAIL &&'),

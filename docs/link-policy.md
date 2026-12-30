@@ -288,14 +288,19 @@ A word read one bit late can have bit 15 set, and nothing in the reserved bits:
 
 The PHYs choose master and slave only once both have offered 1000 Mb/s. So a fault without the partner's offer is a bad read.
 
-**What stays:** two late words are known that show the partner's offer too. Nothing in them shows that they are wrong:
+**What stays:** some late words show the partner's offer too. Nothing in them shows that they are wrong:
 
 | Read | Late, it looks like | When |
 |---|---|---|
 | `0x7c00` | `0xf801` | this board is master, and the partner also offers 1000 Mb/s half duplex |
-| register 5 instead of 10, `0xc401` | `0x8803` | the partner offers 1000 Mb/s only, with symmetric PAUSE |
+| register 5 instead of 10, `0xc401` | `0x8803` | the partner offers PAUSE, and no 100 Mb/s |
+| the same, `0xcc01` | `0x9803` | such a partner, with both PAUSE bits |
 
 They stop the PHY, as in 4.1.0. Close and open eth0.
+
+PAUSE is bit 10 of register 5. One bit late it looks like bit 11 of register 10, the offer of 1000 Mb/s.
+
+An offer of 100 Mb/s lands in the reserved bits, so that such a word is known as a bad read.
 
 The low digits vary: they count idle errors. `0x7801` reads as `0xf003`, and is known as a bad read too.
 
