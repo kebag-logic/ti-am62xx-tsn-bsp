@@ -220,6 +220,19 @@ def equal_bad_page_reads(exe):
         assert t.results()[1][0] == EIO, t.results()
 
 
+def equal_reads_not_running(exe):
+    """Bad, right, bad, right: no two running agree, so the opening is refused and the bad page is not taken."""
+    for board, value in product(BOARDS, ('521', '8521')):
+        t = Run(exe, RTL8211F, '', 'paa', *board, 'bad-page=1', 'bad-page-also=3', f'bad-page-value={value}')
+        assert t.results() == [(0, RTL8211F), (EIO, RTL8211F), (0, RTL8211F)], t.results()
+        assert t.seen('log')[0].startswith('log err page register not readable'), t.seen('log')
+        t.set_up(*board)
+        # right, bad, right, right: the last two count
+        t = Run(exe, RTL8211F, '', 'pa', *board, 'bad-page=2', f'bad-page-value={value}')
+        assert t.results()[1] == (0, RTL8211F) and not t.seen('log'), (t.results(), t.seen('log'))
+        t.set_up(*board)
+
+
 def page_not_readable(exe):
     """The ID read right at the last try, the page not: the log names the page, and no other ID."""
     for ids in ('xxxxxr', 'xxxllr'):
@@ -408,6 +421,7 @@ CASES = {
     aldps_asked_for: 'realtek,aldps-enable keeps ALDPS',
     bad_page_read: 'one bad read of the page register, at any point, leaves the set-up right and the chip on its page',
     equal_bad_page_reads: 'two equal bad reads of the page last until the next opening at most',
+    equal_reads_not_running: 'two equal bad reads of the page with a right one between them: refused, the bad page is not taken',
     page_not_readable: 'a page that cannot be read is named in the log, not taken for a missing or another ID',
     lost_page_select: 'a lost page select, wherever it is, leaves no open port on a wrong page',
     lost_delay_page: 'RGMII delays that did not take are written again, or keep the port closed; the next opening sets them',
@@ -441,6 +455,7 @@ ONE_READ = 'last >= 0 && !((value ^ last) & mask)'
 MUTANTS = {
     # the rule: nothing read once is believed
     'one read is enough': (ONE_READ, '1', bad_set_up_read),
+    'two equal reads need not be running': ('\t\tlast = value;\n', '\t\tif (!(i & 1))\n\t\t\tlast = value;\n', equal_reads_not_running),
     'all ones is a value': ('\t\tif (value == 0xffff)\n\t\t\tvalue = -EIO;\n', '', equal_bad_page_reads),
     'one wrong read ends it': ('i <= RTL8211F_READS; i++) {\n\t\tvalue = rtl8211f_read_at', 'i < 2; i++) {\n\t\tvalue = rtl8211f_read_at', page_not_readable),
     # each bit of the four registers

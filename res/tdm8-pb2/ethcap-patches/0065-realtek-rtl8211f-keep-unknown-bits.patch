@@ -44,6 +44,9 @@ What stays:
   one; the other one stays changed until the next reset.
 - The writes that switch the wake-up events and the interrupt sources off
   are not read back.
+- The two soft resets are phylib's: each reads BMCR once and writes it back
+  with the reset bit. Should this chip keep the other bits over the reset,
+  a bad read there could leave loopback on until the port is opened again.
 ---
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c

@@ -11,8 +11,9 @@ The driver reads the link's six registers as one set and has one rule for it. So
 state of the link, each read of a poll goes wrong in each way. The MAC must hear what it hears without the fault, one
 poll later at most, and ethtool must show the same in the end. Mainline fails the table, so the model shows the fault.
 
-A second table lets the chip itself change between any two reads of a poll. A third one has two bad reads in one poll,
-in every pair. The other cases are what no table covers. Mutants show that each case sees its fault.
+A second table lets the chip itself change between any two reads of a poll, a third one has one bad read in such a poll
+too: the MAC must never hear a mode that the link did not have. A fourth one has two bad reads in one poll, in every pair,
+from five states. The other cases are what no table covers. Mutants show that each case sees its fault.
 """
 from itertools import combinations, product
 from pathlib import Path
@@ -28,7 +29,7 @@ work.mkdir(parents=True, exist_ok=True)
 here = Path(__file__).resolve().parent
 BMCR, BMSR, LPA, CTRL1000, STAT1000, PHYSR = 0, 1, 5, 9, 10, 26
 SET = 6                                          # registers read as one
-WORST = 1 + 2 * SET                              # reads of a poll: BMSR's kept loss, and two sets
+WORST = 1 + 2 * SET + 1                          # reads of a poll: BMSR's kept loss, two sets, and BMSR as a link comes up
 UNSURE = 3                                       # polls that may leave a link up which nothing confirms
 
 # The ways a read goes wrong (enum kind of the harness): a value; no answer, and the chip saw no read either; a bit late,
@@ -49,7 +50,9 @@ CHANGES = {'nothing': (), 'lost': ('down',), 'autonegotiation starts anew': ('re
            'the partner offers PAUSE now': ('drop', 'partner=0x500')}
 
 NO_LINK = 'poll link 0 speed -1 duplex 255 pause 00 role 1 set {} partner 0'
-CONFLICT = 'no link: both ends want to be master, or both slave'
+CONFLICT = 'no link, and a master/slave fault seen twice: check that setting at both ends'
+STARTS = (('master', GIGABIT, 'poll'), ('master', GIGABIT, 'poll', 'down'), ('down', 'poll'), ('poll', 'slave', GIGABIT),
+          ('master', GIGABIT, 'poll', 'drop', FAST))   # for the tables with two events in one poll
 
 driver = (kernel / 'drivers/net/phy/realtek/realtek_main.c').read_text()
 phy_device = (kernel / 'drivers/net/phy/phy_device.c').read_text()
@@ -182,19 +185,39 @@ def change_within_a_poll(exe, mainline):
     return f'{count} runs'
 
 
+def change_and_bad_read(exe, mainline):
+    """The chip changes just before any read of a poll, and any read of it is bad. One bad read may hide the change for a
+    poll, or tell of a short loss, but it makes no mode that the link had neither before nor after."""
+    modes = {link: event for (*_, link), event in LINKS.items()}
+    faults = [f'bad={nth},{kind},{value}' for nth in range(1, WORST + 1) for kind, value in WRONG]
+    count = 0
+    for before, step in product(STARTS, ('down', GIGABIT, FAST, HALF)):
+        new, now = run(exe, *before, step, *['poll'] * 5), before.count('poll')
+        real = {modes[s] for s in (*before, step) if s in modes} | {'down'}
+        steps = [(*before, f'at={nth},{step}', fault, *['poll'] * 5) for nth in range(1, WORST + 1) for fault in faults]
+        for what, seen in zip(steps, runs(exe, steps)):
+            count += 1
+            assert set(seen.events()) <= real, (what, 'a mode that the link never had', seen.lines)
+            assert seen.shown[now + 3:] == new.shown[now + 3:], (what, seen.lines, new.lines)
+            assert not seen.mac or seen.mac[-1][0] <= now + 2, (what, 'later than two polls after it', seen.lines)
+            assert seen.events()[-1:] == new.events()[-1:] or not new.mac, (what, seen.lines)
+    return f'{count} runs'
+
+
 def two_bad_reads(exe, mainline):
-    """In one poll, in every pair. Two that are wrong in the same way can pass for a value: that is the rule's limit, and
-    the price is one drop. But the link is right again after two more polls, and no error stops the PHY."""
+    """In one poll, in every pair. Two that are wrong in the same way can pass for a value: that is the rule's limit. The
+    MAC may get a wrong mode then, or lose the link. The next good poll drops it, the one after it brings it back."""
     faults = [' '.join(f'bad={nth},{kind},{value}' for nth, (kind, value) in ((a, x), (b, y)))
               for a, b in combinations(range(1, WORST + 1), 2) for x, y in product(WRONG, WRONG)]
     count = drops = 0
-    for before in (('master', GIGABIT, 'poll'), ('master', GIGABIT, 'poll', 'down'), ('down', 'poll'), ('poll', 'slave', GIGABIT),
-                   ('master', GIGABIT, 'poll', 'drop', FAST)):
+    for before in STARTS:
         clean, at = run(exe, *before, *['poll'] * 5), before.count('poll')
         for fault, bad in zip(faults, runs(exe, [(*before, fault, *['poll'] * 5) for fault in faults])):
             count += 1
             drops += bad.events().count('down') - clean.events().count('down')
-            assert bad.shown[at + 3:] == clean.shown[at + 3:], (before, fault, bad.lines)
+            assert bad.shown[at + 2:] == clean.shown[at + 2:], (before, fault, bad.lines)
+            assert all(poll <= at + 2 for poll, _ in bad.mac) and bad.events()[-1:] == clean.events()[-1:] or not clean.mac, \
+                (before, fault, 'not right after two good polls', bad.lines)
             assert bad.events().count('down') <= clean.events().count('down') + 1, (before, fault, 'more than one drop', bad.lines)
             assert not any('error' in event for event in bad.events()), (before, fault, bad.lines)
     return f'{count} runs, one drop more in {drops}'
@@ -222,12 +245,19 @@ def times(exe, mainline):
 
 
 def number_of_reads(exe, mainline):
-    """Six with a link and seven without, 13 at worst."""
+    """Six with a link and seven without, 14 at worst."""
     assert set(run(exe, GIGABIT, *['poll'] * 6).reads[1:]) == {SET}
     assert set(run(exe, 'down', *['poll'] * 6).reads) == {1 + SET}
     assert set(run(exe, 'down', 'role-set=0x1800', *['poll'] * 6).reads[1:]) == {1 + SET}, 'the role that was set is known'
     assert run(exe, 'down', 'poll', GIGABIT, 'poll').reads[1] == WORST
     assert run(exe, GIGABIT, 'poll', 'silent', 'poll', 'poll', 'poll', 'poll').reads[1:] == [2, 2, 2, 3], 'a void set is read no further'
+
+
+def rise(exe, mainline):
+    """The last read of the poll in which a link comes up: silence, no link or autonegotiation begun anew put it off."""
+    for fault in (f'bad={WORST},{MISSED},0', f'bad={WORST},{VALUE},0x7969', f'bad={WORST},{VALUE},0x794d', f'at={WORST},drop'):
+        t = run(exe, 'down', 'poll', GIGABIT, fault, 'poll', 'poll')
+        assert t.reads[1] == WORST and t.mac == [(2, 'up 1000 1')] and t.not_confirmed == 1, (fault, t.lines)
 
 
 def silent_chip(exe, mainline):
@@ -293,7 +323,9 @@ def shown_to_the_user(exe, mainline):
     """The role, the role that was set, the partner's offer and PAUSE: as mainline shows them for a new link; and after a
     change that the link survives."""
     for link in LINKS:
-        for more in ((), ('partner=0x500',), ('partner=0xd00',), ('role-set=0x1800',), ('role-set=0x400',)):
+        # each offer of the partner alone, then PAUSE with 100 Mb/s, then the role that was set
+        offers = [(f'partner={bit}',) for bit in (0x20, 0x40, 0x80, 0x100, 0x400, 0x800, 0x500, 0xd00)]
+        for more in ((), *offers, ('role-set=0x1800',), ('role-set=0x400',)):
             mine, theirs = (run(d, 'poll', *more, *link, 'poll') for d in (exe, mainline))
             assert mine.shown[-1] == theirs.shown[-1], (link, more, mine.shown[-1], theirs.shown[-1])
     t = run(exe, 'master', GIGABIT, 'poll', 'drop', 'slave', 'partner=0x500', 'poll', 'poll', 'poll')
@@ -321,6 +353,10 @@ def other_modes(exe, mainline):
     assert t.mac == [(0, 'up 100 1'), (2, 'down'), (3, 'up 1000 1')], t.mac
     t = run(exe, 'forced', FAST, 'poll', 'negotiated', 'down', 'poll')
     assert t.mac == [(0, 'up 100 1'), (1, 'down')], t.mac
+    # but the same mode is no new one: no drop and no line, also if that poll has a bad read
+    for bad in ((), (f'bad=1,{VALUE},0xffff',)):
+        t = run(exe, FAST, 'forced', 'poll', 'negotiated', *bad, 'poll', 'poll')
+        assert t.mac == [(0, 'up 100 1')] and not t.logs, (bad, t.lines)
     # nor is the link from before the speed was forced
     t = run(exe, GIGABIT, 'poll', 'forced', 'down', 'poll', FAST, 'poll', 'negotiated', GIGABIT, 'poll', 'poll')
     assert t.mac[2:] == [(2, 'up 100 1'), (3, 'down'), (4, 'up 1000 1')], t.mac
@@ -338,10 +374,12 @@ PHYSR_AT, STAT1000_AT, LPA_AT = 3, 5, 6          # the place of each in a set, f
 CASES = {
     one_bad_read: 'each read of a poll wrong in each way, from each state: the right link, one poll later at most',
     change_within_a_poll: 'the link lost, found or at another mode between any two reads of a poll: right after two polls',
-    two_bad_reads: 'two bad reads in one poll, in every pair: one drop at most, right again after two more polls',
+    change_and_bad_read: 'such a change and one bad read in the same poll: the MAC hears no mode that the link did not have',
+    two_bad_reads: 'two bad reads in one poll, in every pair, from five states: one drop at most, right after two good polls',
     as_mainline: 'without a bad read, the MAC hears the same as with mainline, at the same polls',
     times: 'a loss, a restart and another mode are seen at the next poll; a drop and back at the same mode is none',
-    number_of_reads: 'six reads a poll with a link, seven without, 13 at worst',
+    number_of_reads: 'six reads a poll with a link, seven without, 14 at worst',
+    rise: 'a link that comes up is looked at once more: without it, or without an answer, up one poll later',
     silent_chip: 'a silent chip: down at the third poll, no error, up again once it answers',
     two_sets_deny_it: 'two sets that deny the link in two ways: down at once; two that deny other things: not',
     no_speed: 'PHYSR without a speed of this chip: no link until it shows one',
@@ -353,7 +391,9 @@ CASES = {
     counted: 'what was not confirmed is counted once a poll, a real change is not',
 }
 
-EQUAL = 'if (first_read && second_read && rtl8211f_same(&first, &second))'
+EQUAL = 'confirmed = first_read && second_read &&\n\t\t\t    rtl8211f_same(&first, &second);'
+RISE = '\t\tif (confirmed && first.up && !phydev->link)\n\t\t\tconfirmed = rtl8211f_still_up(phydev);\n'
+STILL = 'return bmsr != 0xffff && bmsr & BMSR_LSTATUS && bmsr & BMSR_ANEGCOMPLETE;'
 DOWN = "\tif (val[BMCR] & BMCR_ANRESTART || !(val[BMSR] & BMSR_LSTATUS) ||\n\t    !(val[BMSR] & BMSR_ANEGCOMPLETE)) {"
 SAME = '\tif (first_read && rtl8211f_same(&first, &priv->accepted)) {\n\t\tpriv->unsure_polls = 0;\n'
 CONFIRMED = '\t    (b && rtl8211f_same_mode(b, &priv->accepted))) {\n\t\tpriv->unsure_polls = 0;\n'
@@ -367,11 +407,18 @@ MUTANTS = {
     'the role is not in it': ('(RTL8211F_PHYSR_MODE | RTL_PHYSR_MASTER)', '(RTL8211F_PHYSR_MODE)', shown_to_the_user),
     "the partner's offer of 1000 Mb/s is not in it": ('now->stat1000 = val[STAT1000]', 'now->stat1000 = 0', shown_to_the_user),
     'the idle errors are in it': (' & (LPA_1000FULL | LPA_1000HALF);', ';', number_of_reads),
+    **{f'{bit} is not in it': (f' LPA_{bit}{after}', ' 0' + after, shown_to_the_user)
+       for bit, after in (('100FULL', ' |'), ('100HALF', ' |'), ('10FULL', ' |'), ('10HALF', ');'))},
     'PAUSE is not in it': ('LPA_LPACK | LPA_PAUSE_CAP | LPA_PAUSE_ASYM', 'LPA_LPACK', shown_to_the_user),
     # the rule
-    'one set is enough': (EQUAL, 'if (first_read)', one_bad_read),
-    'the second set is enough': (EQUAL, 'if (first_read && second_read)', one_bad_read),
-    'nothing is ever accepted': (EQUAL, 'if (0)', times),
+    'one set is enough': (EQUAL, 'confirmed = first_read;', one_bad_read),
+    'the second set is enough': (EQUAL, 'confirmed = first_read && second_read;', one_bad_read),
+    'nothing is ever accepted': (EQUAL, 'confirmed = 0;', times),
+    'a rise is not looked at again': (RISE, '', change_and_bad_read),
+    'no answer confirms a rise': (STILL, STILL.replace('bmsr != 0xffff && ', ''), rise),
+    'a rise without the link bit': (STILL, STILL.replace(' && bmsr & BMSR_LSTATUS', ''), rise),
+    'a rise with autonegotiation begun anew': (STILL, STILL.replace(' && bmsr & BMSR_ANEGCOMPLETE', ''), rise),
+    'an error of the bus at a rise is passed over': ('\t\tif (confirmed < 0)\n\t\t\treturn confirmed;\n', '', bus_error),
     'a new mode is left at the MAC': ('\tif (phydev->link && now->up &&\n', '\tif (0 && phydev->link && now->up &&\n', times),
     'only the link is compared, not its mode': ('return a->up == b->up && !((a->physr ^ b->physr) & RTL8211F_PHYSR_MODE);', 'return a->up == b->up;', times),
     'two that deny the link wait for the third poll': ('if (!(a && b) && ++priv', 'if (++priv', two_sets_deny_it),
@@ -396,7 +443,10 @@ MUTANTS = {
     # when it is used
     'an interrupt is polled': ('phy_polling_mode(phydev) && phydev->autoneg == AUTONEG_ENABLE', 'phydev->autoneg == AUTONEG_ENABLE', other_modes),
     'a forced link is polled so': ('phy_polling_mode(phydev) && phydev->autoneg == AUTONEG_ENABLE', 'phy_polling_mode(phydev)', other_modes),
-    'the link before a forced one is kept': ('\trtl8211f_forget_link(phydev->priv);\n\treturn rtlgen', '\treturn rtlgen', other_modes),
+    'the link before a forced one is kept': ('\tret = rtlgen_read_status(phydev);\n\trtl8211f_adopt_link(phydev);\n', '\tret = rtlgen_read_status(phydev);\n', other_modes),
+    'a forced link is not known after it': ('\tpriv->accepted.up = 1;\n', '', other_modes),
+    'its duplex is not known': ('\tif (phydev->duplex == DUPLEX_FULL)\n\t\tpriv->accepted.physr |= RTL_PHYSR_DUPLEX;\n', '', other_modes),
+    'its speed is not known': ('\telse if (phydev->speed == SPEED_100)\n\t\tpriv->accepted.physr = 0x0010;\n', '', other_modes),
     'nothing is counted': ('\tpriv->link_change_not_confirmed++;\n', '', counted),
 }
 

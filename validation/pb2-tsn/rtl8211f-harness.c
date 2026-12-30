@@ -93,6 +93,7 @@ static char faults[16];                 // the next ID reads: x no answer, l a b
 static int fault_at;
 // what goes wrong, counted from 1; 0 for nothing
 static int bad_page_read, bad_page_reads = 1;   // that read of the page register, or so many running
+static int bad_page_also, page_reads;          // one more read of it that goes wrong, by its number
 static unsigned int bad_page_value = 0x8000;
 static int bad_phycr1_read, bad_phycr2_read;    // that read of PHYCR1 or PHYCR2 goes wrong
 static int bad_delay_read, bad_delay_reads = 1; // that read of the two registers with the RGMII delays, or so many running
@@ -177,8 +178,11 @@ static int read_reg(u32 r)
 	}
 	if (silent)
 		return 0xffff;
-	if (r == PAGE_SELECT)
-		return wrong_now(&bad_page_read, &bad_page_reads) ? (int)bad_page_value : page;
+	if (r == PAGE_SELECT) {
+		bool wrong = wrong_now(&bad_page_read, &bad_page_reads);
+
+		return wrong | (++page_reads == bad_page_also) ? (int)bad_page_value : page;
+	}
 	if (r == RTL8211F_PHYCR1_REG && page == HOME_PAGE) {
 		puts("phycr1-read");
 		if (goes_wrong(&bad_phycr1_read))
@@ -405,6 +409,7 @@ int main(int argc, char **argv)
 		reset_line &= !!strcmp(argv[i], "no-reset-line");
 		sscanf(argv[i], "bad-page=%d", &bad_page_read);
 		sscanf(argv[i], "bad-page-reads=%d", &bad_page_reads);
+		sscanf(argv[i], "bad-page-also=%d", &bad_page_also);
 		sscanf(argv[i], "bad-page-value=%x", &bad_page_value);
 		sscanf(argv[i], "bad-phycr1=%d", &bad_phycr1_read);
 		sscanf(argv[i], "bad-phycr2=%d", &bad_phycr2_read);

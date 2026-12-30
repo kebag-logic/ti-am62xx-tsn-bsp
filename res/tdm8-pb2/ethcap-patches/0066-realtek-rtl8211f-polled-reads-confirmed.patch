@@ -28,24 +28,32 @@ PHYSR, CTRL1000, STAT1000, LPA), and has one rule for it:
 - Else nothing changes, but for a link that is up. It goes down if both
   sets are readable and neither has it at its mode, or if none had it at
   three polls running, as with a chip that answers no more.
+- A link that comes up is looked at once more after its two sets, in BMSR.
+  If it was lost between them, PHYSR gives 0 twice, which is 10 Mb/s half
+  duplex, and one bad read of BMSR would be enough for two equal sets.
 - While phylib has no link, the last one is forgotten: one set like it is
   no proof of a new one.
+- After a forced link the polls start from its mode, which the MAC has.
 
 A failed choice of master and slave is no error any more. The chip has no
 link then, and phylib keeps polling, so the link comes back once one end is
-set right. ethtool shows the role as "resolution error", and the log has
-one line for each time without a link, at the second sight.
+set right. ethtool shows the role as "resolution error" at each poll that
+saw it, and the log has one line for each time without a link, at the
+second sight.
 
-Reads per poll: 6 with a link (3 before), 7 without (5 before), 13 at worst
+Reads per poll: 6 with a link (3 before), 7 without (5 before), 14 at worst
 (8 before), as the link comes up.
 Each takes the lock of the bus for itself.
 
 What stays:
 
 - Two sets running that are wrong in the same way are taken for the link.
-  The next good poll puts it right, with one drop.
+  The next good poll takes a wrong one down, the one after it is right.
 - A link lost and back at the same mode between two polls stays up, as the
-  DP83867's does, and is counted.
+  DP83867's does, and is counted. With a bad read in that poll it may go
+  down for a poll instead: the loss was real.
+- Two bad reads of STAT1000 without a link, however far apart, write the
+  line about the master/slave fault. It says what was seen, not why.
 - PHYSR is believed as the link comes up, if two sets agree. A chip that
   shows link and autonegotiation complete before PHYSR has the new mode
   would come up twice. No public source says whether this one does.
@@ -65,7 +73,7 @@ line.
 
 One counter in ethtool --phy-statistics, read without an MDIO access:
 link_change_not_confirmed, the polls whose first set was void or showed a
-change that the second one did not.
+change that was not confirmed.
 ---
 --- a/drivers/net/phy/realtek/realtek_main.c
 +++ b/drivers/net/phy/realtek/realtek_main.c
@@ -99,7 +107,7 @@ change that the second one did not.
  };
  
  struct rtl8261x_priv {
-@@ -2095,6 +2111,231 @@
+@@ -2095,6 +2111,274 @@
  	return 0;
  }
  
@@ -112,6 +120,7 @@ change that the second one did not.
 + *   the whole set void.
 + * - A set that says what phylib was told last is enough. A change counts only if
 + *   a second set, read at once, says the same as the first.
++ * - A link that comes up is looked at once more after the two sets.
 + * - Else nothing changes, but for a link that is up: it goes down if both sets
 + *   deny it or its mode, or if no set confirmed it at three polls running.
 + */
@@ -202,7 +211,20 @@ change that the second one did not.
 +	priv->unsure_polls = 0;
 +}
 +
-+/* No two equal sets. @a and @b are NULL if void. */
++/* Whether a link that comes up is still there after both sets. If it was lost
++ * between them, PHYSR gives 0 twice, which is 10 Mb/s half duplex, and one bad
++ * read of BMSR is enough for two equal sets.
++ */
++static int rtl8211f_still_up(struct phy_device *phydev)
++{
++	int bmsr = phy_read(phydev, MII_BMSR);
++
++	if (bmsr < 0)
++		return bmsr;
++	return bmsr != 0xffff && bmsr & BMSR_LSTATUS && bmsr & BMSR_ANEGCOMPLETE;
++}
++
++/* Nothing confirmed. @a and @b are NULL if void. */
 +static void rtl8211f_not_confirmed(struct phy_device *phydev,
 +				   const struct rtl8211f_link *a,
 +				   const struct rtl8211f_link *b)
@@ -260,14 +282,14 @@ change that the second one did not.
 +						MASTER_SLAVE_STATE_UNKNOWN;
 +	/* once, and not for one bad read */
 +	if (conflict && ++priv->conflicts == 2)
-+		phydev_warn(phydev, "no link: both ends want to be master, or both slave\n");
++		phydev_warn(phydev, "no link, and a master/slave fault seen twice: check that setting at both ends\n");
 +}
 +
 +static int rtl8211f_poll(struct phy_device *phydev)
 +{
 +	struct rtl821x_priv *priv = phydev->priv;
 +	struct rtl8211f_link first, second;
-+	int first_read, second_read, ret;
++	int first_read, second_read, confirmed, ret;
 +	bool conflict = false;
 +
 +	if (!phydev->link) {
@@ -288,7 +310,13 @@ change that the second one did not.
 +		second_read = rtl8211f_read_link(phydev, &second, &conflict);
 +		if (second_read < 0)
 +			return second_read;
-+		if (first_read && second_read && rtl8211f_same(&first, &second))
++		confirmed = first_read && second_read &&
++			    rtl8211f_same(&first, &second);
++		if (confirmed && first.up && !phydev->link)
++			confirmed = rtl8211f_still_up(phydev);
++		if (confirmed < 0)
++			return confirmed;
++		if (confirmed)
 +			rtl8211f_accept(phydev, &first);
 +		else
 +			rtl8211f_not_confirmed(phydev,
@@ -299,16 +327,39 @@ change that the second one did not.
 +	return 0;
 +}
 +
++/* The link as mainline's function read it: what the MAC has, should the polls
++ * above take over from here
++ */
++static void rtl8211f_adopt_link(struct phy_device *phydev)
++{
++	struct rtl821x_priv *priv = phydev->priv;
++
++	rtl8211f_forget_link(priv);
++	priv->unsure_polls = 0;
++	if (!phydev->link)
++		return;
++	priv->accepted.up = 1;
++	if (phydev->speed == SPEED_1000)
++		priv->accepted.physr = 0x0020;
++	else if (phydev->speed == SPEED_100)
++		priv->accepted.physr = 0x0010;
++	if (phydev->duplex == DUPLEX_FULL)
++		priv->accepted.physr |= RTL_PHYSR_DUPLEX;
++}
++
 +static int rtl8211f_read_status(struct phy_device *phydev)
 +{
++	int ret;
++
 +	if (phy_polling_mode(phydev) && phydev->autoneg == AUTONEG_ENABLE)
 +		return rtl8211f_poll(phydev);
-+	rtl8211f_forget_link(phydev->priv);
-+	return rtlgen_read_status(phydev);
++	ret = rtlgen_read_status(phydev);
++	rtl8211f_adopt_link(phydev);
++	return ret;
 +}
 +
 +/* ethtool --phy-statistics: polls whose first set was void or showed a change,
-+ * and whose second one did not say the same
++ * which was not confirmed. A bad read, or a loss shorter than a poll.
 + */
 +static int rtl8211f_get_sset_count(struct phy_device *phydev)
 +{
@@ -331,7 +382,7 @@ change that the second one did not.
  static int rtlgen_read_vend2(struct phy_device *phydev, int regnum)
  {
  	return __mdiobus_c45_read(phydev->mdio.bus, 0, MDIO_MMD_VEND2, regnum);
-@@ -3525,7 +3766,10 @@
+@@ -3525,7 +3809,10 @@
  		.name		= "RTL8211F Gigabit Ethernet",
  		.probe		= rtl8211f_probe,
  		.config_init	= &rtl8211f_checked_config_init,

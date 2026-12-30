@@ -153,11 +153,15 @@ Patch [0065](../../res/tdm8-pb2/ethcap-patches/0065-realtek-rtl8211f-keep-unknow
 
 > **Nothing read once is believed.** A value counts if two reads running give it, of four at most. All ones is no answer, never a value.
 
+That holds for the register page and the four registers below. The chip's ID has its own check: one right read is enough.
+
 At each opening, with that rule:
 
 1. The driver notes the register page and four registers, as the reset left them: `0x18`, `0x19`, and the two with the delays, `0x11` and `0x15` on page `0xd08`.
 2. It sets the chip up. Then each of the four must have the tree's settings, and every other bit as noted. What differs is written again.
 3. It resets the chip by software and looks at all four again. Some bits of `0x19` may take effect only at such a reset.
+
+If a setting stays wrong, eth0 does not open. Another bit that stays different only gets a warning.
 
 It makes two of these resets: the write that starts one can get lost, and no register shows it.
 
@@ -176,17 +180,17 @@ The first three lines are about the ID. They differ from [the DP83867's check](.
 | `not read at probe` | no right ID in three reads when it started |
 | `no PHY ID in 3 reads: the port stays closed` | at this opening: silence, or answers that differ |
 | `wrong device tree: …` with both IDs | at this opening: the same other ID twice running |
-| `page register not readable: nothing written` | the right ID, but no register page: no two of three reads agree, or silence |
+| `page register not readable: nothing written` | the right ID, but no register page: no two reads running agree, of four, or silence |
 | `register 0x… not readable: nothing changed` | the same for one of the four registers that the set-up changes |
 | `set-up not confirmed (page, delays, EEE, …)` | a setting did not take in three writes, or could not be read |
 | `not on its page … after the set-up` | the last step left the chip on another page |
 
 After each of the last four, this opening failed and the next one starts again.
 
-Two more lines are no failure: eth0 is open. Please add them to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
+Two more lines are no failure by themselves. If no line of the table follows, eth0 is open. Please add them to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 
 - `register 0x…: bits 0x… are not as after the reset`: a bit that the driver does not know changed, and did not change back.
-- `a soft reset changed register 0x19 from 0x… to 0x…`: what the chip does by itself at a software reset.
+- `a soft reset changed register 0x19 from 0x… to 0x…`: what the chip did by itself at the last two software resets. An earlier one, after a change of the clock output, is not looked at.
 
 The second line can also mean another chip that answers badly. The third can also mean an RTL8211F whose ID came shifted by a bit, twice running.
 
@@ -204,6 +208,8 @@ Kernel patch [0066](../../res/tdm8-pb2/ethcap-patches/0066-realtek-rtl8211f-poll
 
 > **A change counts only if two readings running say the same.** A reading is all six registers of the link, or it is void.
 
+A link that comes up is looked at once more after the two readings, so that one lost meanwhile gives no wrong speed.
+
 ```mermaid
 flowchart TD
     Poll[One poll a second: read all six registers] --> Same{As the kernel knows it?}
@@ -213,47 +219,60 @@ flowchart TD
     Equal -->|yes| Take[The change counts]
     Equal -->|no| Up{Is the link up?}
     Up -->|no| Stay[It stays down]
-    Up -->|yes| Deny{Do both readings deny it?}
-    Deny -->|yes| Down[The link goes down]
-    Deny -->|no| Keep[It stays up, three polls long at most]
+    Up -->|yes| Deny{Do the readings show it at its speed?}
+    Deny -->|one does| Keep[It stays up]
+    Deny -->|both readable, neither does| Down[The link goes down]
+    Deny -->|void| Third{Third such poll running?}
+    Third -->|no| Keep
+    Third -->|yes| Down
 ```
 
-*Most polls end at "Nothing to do", after six reads.*
+*Most polls end at "Nothing to do", after six reads. One reading that shows the link starts the three polls anew.*
 
 What you may see:
 
 | What happens | What the link does |
 |---|---|
-| one bad read | nothing; a change beside it is seen one second later at most |
+| one bad read alone, on a link that stays | nothing |
+| one bad read beside a real change | the change is seen one second later at most |
 | another speed or duplex | down for one second, then up with the new one |
-| lost and back within a second, at the same speed | it stays up |
+| lost and back within a second, at the same speed and duplex | it stays up, or is down for one second: a short loss may be told or not |
 | the PHY answers no more | down after three seconds |
-| two bad readings that are equal | taken for the link; the next good one puts it right |
+| no link, and the counter below grows each second | one register is not readable, or shows no speed. `dmesg` does not say so |
+| two bad readings that are equal | taken for the link: it may go down, or come up with a wrong speed. The next good poll takes it down, the one after it brings it up right |
 
 **Both ends forced to the same role**, both master or both slave, give no link. Before, the kernel also gave the port up until eth0 was opened again.
 
-Now `ethtool eth0` shows `resolution error` as the role, `dmesg` has one line, and the link comes as soon as one end is set right.
+Now `ethtool eth0` can show `resolution error` as the role, whenever the last poll saw the fault. The link comes as soon as one end is set right.
 
-`ethtool --phy-statistics eth0` has one counter, `link_change_not_confirmed`. It counts polls whose first reading was void or showed a change that the second one did not.
+One bad read can show the same for a second. So `dmesg` has a line only at the second sight since the last link: `a master/slave fault seen twice: check that setting at both ends`.
+
+`ethtool --phy-statistics eth0` has one counter, `link_change_not_confirmed`. It counts polls whose first reading was void or showed a change that was not confirmed.
 
 If the link went down although the cable was in, `dmesg` says why: `two readings deny the link`, or `link not readable at three polls`.
 
-A few counts in an hour are bad reads, or losses shorter than a second, that did no harm. Note them in the soak's result.
+A count is a bad read, or a real loss shorter than a second. The counter cannot tell which.
 
 ## First boot
 
-1. `dmesg | grep -i rtl8211f` names the driver, with no `wrong device tree` and no `not read at probe` line.
+1. `dmesg | grep -i rtl8211f` names the driver, with no `wrong device tree` and no `not read at probe` line. Note any line with `after the reset` or `soft reset changed`.
 2. `ethtool eth0` shows 1000 Mb/s, full duplex.
 3. `avb-link.sh check` passes with the link up: PAUSE and EEE off, read at the PHY.
 4. The same with a partner that offers EEE: `ethtool --show-eee eth0` says it is not active. Then close and open eth0 and look once more.
 5. Traffic both ways for ten minutes with no CRC error in `ethtool -S eth0`. If there are any, try another cable and partner first.
 6. Pull the cable and put it back twenty times, at 1000 and at 100 Mb/s. Each time the link must come up once.
-7. An MDIO soak under load, before the board is called supported. Note the counter [above](#a-bad-read-does-not-change-the-link) before and after it: with no cable touched it stays at 0.
+7. An MDIO soak under load, before the board is called supported. Note the counter [above](#a-bad-read-does-not-change-the-link) before and after it, with no cable touched.
 8. The gPTP latency, measured at both speeds. Until then its clock is off by an unknown amount.
+9. Ten minutes at 100 Mb/s with no cable touched: the counter must stand still there too.
+10. Both ends forced to master: no link, no stop. Look at `ethtool eth0` ten times and note what it shows. Then set one end right: the link must come by itself.
+
+If the counter grew in step 7 or 9, the board is not ready. Note by how much, what `dmesg` says, and the partner's own losses.
 
 If CRC errors stay in one direction with every cable and partner, check the RGMII delays. The chip's delay is on or off, without steps to tune.
 
-If the link comes up, drops and comes up again in step 6, please report it: the driver then believes the speed too early.
+If the link comes up, drops and comes up again in step 6, please report it with `dmesg`.
+
+The chip may show its speed too early. A bad cable can do the same.
 
 If a software reset changes register `0x19`, `dmesg` has the line [above](#what-it-says). Please add it to [#213](https://github.com/kebag-logic/ti-am62xx-tsn-bsp/issues/213).
 
@@ -274,9 +293,11 @@ ip link set eth0 down && ip link set eth0 up
 
 **After a loss of the PHY's supply do the same, also if the link came back by itself.**
 
-The chip then runs with its reset values: EEE on, and maybe other delays.
+The chip then runs with its reset values: EEE may be on again, and the delays may differ.
 
 **A bad read during the set-up** can also refuse one opening. The next one starts from a reset chip. Without a reset line, that needs a power cycle.
+
+**A bad read inside the two software resets** could leave the chip in loopback, if it keeps that bit. No public source says whether it does. The same cure helps.
 
 **What the read-back cannot see:** the register page read wrong twice alike as it is noted. eth0 opens, but EEE, ALDPS and the speed may be wrong.
 
