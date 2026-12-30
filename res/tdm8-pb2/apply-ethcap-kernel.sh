@@ -111,6 +111,8 @@
 #         each set-up the chip's autonomous EEE and ALDPS off and read back; untested on hardware
 #   0061  DP83867, polled: an unanswered read of STAT1000 is no master/slave fault: the link is held down for the
 #         poll and the PHY no longer stops; the first readable value decides; shown on a model only
+#   0062  am65-cpts, from mainline (c2a95c9fdb1f, in 7.4), unchanged: a wait after each timestamp taken from the
+#         queue, so that "is there another" is asked once the answer is valid; drop it with a kernel that has it
 #
 # Idempotent and all-or-nothing, from any prefix of the series: the patches
 # touch the same functions, so a tree is taken as carrying the first k
