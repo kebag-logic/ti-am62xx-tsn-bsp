@@ -72,6 +72,7 @@ static void board_time(int64_t ahead, bool jump)
 		clk.model[k].phc_ref = GPTP0 + ahead;
 		clk.model[k].rate = 1.0;
 		clk.model[k].jumps += jump ? 1u : 0u;
+		clk.model[k].steps += jump ? 1u : 0u;
 	}
 }
 
@@ -118,6 +119,7 @@ struct change {
 	int64_t jitter_ns;              // every other stamp is this much late
 	unsigned stops_ms;              // the talker's last PDU, 0: it goes on
 	unsigned unbound_ms;            // the input unbound, 0: it stays
+	unsigned again_ms;              // and bound again, 0: never
 	unsigned bound_ms;              // bound only then, and counted from there, 0: from the start
 	unsigned gm_ms;                 // another grandmaster then, 0: none
 	bool caught;                    // the board steps while a PDU waits in the handoff
@@ -182,14 +184,14 @@ static struct seen change_run(const struct change *c)
 		const int64_t was = stepped(&c->board, ms - 1u), is = stepped(&c->board, ms);
 		board_time(c->caught ? was : is, !c->caught && is != was);
 		dp.gm_id += ms == c->gm_ms ? 1u : 0u;
-		dp.sinks[4].bound = dp.sinks[4].listening = ms >= c->bound_ms && (c->unbound_ms == 0u || ms < c->unbound_ms);
+		dp.sinks[4].bound = dp.sinks[4].listening = ms >= c->bound_ms && (c->unbound_ms == 0u || ms < c->unbound_ms || (c->again_ms != 0u && ms >= c->again_ms));
 		if (ms % 2u == 0u && !lost(c, ms)) {
 			crf_pdu_of(c, ms, (uint8_t)(ms / 2u), c->caught && is != was ? is : 0);
 		} else {
 			crf_rx_step(&x);
 		}
 		if (ms % 100u == 0u) {
-			media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, gptp_now(&clk));
+			media_clock_follow(&mc, MEDIA_CLOCK_CRF, &ref, gptp_now(&clk), mono_ns);
 		}
 		if (ms == from) {
 			unlocked0 = rep->milan.value[MILAN_SI_MEDIA_UNLOCKED];
@@ -242,10 +244,14 @@ static const struct change changes[] = {
 	{.what = "tu for 20 s", .secs = 35, .tu_ms = {5000, 25000}, .unlocked = 1, .domain_ms = 10500},
 	{.what = "the talker stops in the hold", .secs = 25, UNCERTAIN, .stops_ms = 6000},
 	{.what = "the input unbound in the hold", .secs = 25, UNCERTAIN, .unbound_ms = 6000},
+	{.what = "unbound in the hold, bound again within 5 s: no hold", .secs = 10, UNCERTAIN, .unbound_ms = 6000, .again_ms = 7500},
 };
 
 static bool as_ruled(const struct change *c, const struct seen *s)
 {
+	if (c->again_ms != 0u) {
+		return s->locked && !s->held && s->unlocked == 1u;      // the binding before had the hold
+	}
 	if (c->stops_ms != 0u || c->unbound_ms != 0u) {
 		// a hold does not outlive its stream: the reference is lost, and the clock restarts once for it
 		return !s->locked && !s->domain && !s->held && s->unlocked == 1u && s->restarts == 1u &&

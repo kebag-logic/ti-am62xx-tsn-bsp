@@ -212,10 +212,10 @@ static void track(struct media_clock *next, const struct media_ref *v)
 // media clock across the gap and the re-anchoring moves the timeline less than
 // a tracking step does: no restart to signal.
 static bool resumes(const struct media_clock *old, const struct media_clock *next, const struct media_ref *v,
-		    int64_t now)
+		    int64_t mono)
 {
 	if (next->source < MEDIA_CLOCK_AAF0 || !old->following || !old->lost || old->ref_source != next->source ||
-	    v->mr != old->ref_mr || now - old->lost_at >= MEDIA_CLOCK_LOSS_NS + MEDIA_CLOCK_HOLDOVER_NS) {
+	    v->mr != old->ref_mr || mono - old->lost_at >= MEDIA_CLOCK_LOSS_NS + MEDIA_CLOCK_HOLDOVER_NS) {
 		return false;
 	}
 	double phase = (double)(next->anchor_ts - media_clock_time_of(old, next->anchor_f));
@@ -233,7 +233,7 @@ static void publish(struct media_clock *mc, const struct media_clock *next)
 	shmblk_end(mc);
 }
 
-void media_clock_follow(struct media_clock *mc, unsigned source, const struct media_ref *ref, int64_t now)
+void media_clock_follow(struct media_clock *mc, unsigned source, const struct media_ref *ref, int64_t now, int64_t mono)
 {
 	// the only writer: its own copy is current
 	struct media_clock next = *mc;
@@ -242,10 +242,9 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 	const bool read = source != MEDIA_CLOCK_INTERNAL && ref != NULL && media_ref_read(ref, &v);
 	// the input followed holds through uncertain time: its run ended, and it is not lost. On its way back it has as
 	// long as any reference to give a run to follow
-	const bool in_time = now - mc->lost_at < MEDIA_CLOCK_LOSS_NS;
+	const bool in_time = mono - mc->lost_at < MEDIA_CLOCK_LOSS_NS;
 	const bool held = read && v.hold != HOLD_NONE && mc->following && mc->ref_source == source &&
 			  (!v.returning || in_time);
-	next.hold = held ? v.hold : HOLD_NONE;
 	bool usable = read && v.locked && v.run != 0u && v.samples >= MIN_RUN_SAMPLES && v.last_ts > v.first_ts;
 	bool restart = false;
 	if (source == MEDIA_CLOCK_INTERNAL) {
@@ -258,7 +257,7 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 		restart = !mc->following || mc->ref_source != source || v.run != mc->run;
 		if (restart) {
 			anchor_input(&next, mc, &v, source, now);
-			restart = !resumes(mc, &next, &v, now);
+			restart = !resumes(mc, &next, &v, mono);
 		} else {
 			track(&next, &v);
 		}
@@ -273,12 +272,15 @@ void media_clock_follow(struct media_clock *mc, unsigned source, const struct me
 		int64_t hold = MEDIA_CLOCK_LOSS_NS + (source >= MEDIA_CLOCK_AAF0 ? MEDIA_CLOCK_HOLDOVER_NS : 0);
 		if (mc->following && (mc->locked || (held && !v.returning && mc->lost))) {
 			next.lost = 1;
-			next.lost_at = now;
-		} else if (mc->following && mc->lost && now - mc->lost_at >= hold) {
+			next.lost_at = mono;
+		} else if (mc->following && mc->lost && mono - mc->lost_at >= hold) {
 			next.lost = 0;
 			restart = true;
 		}
 	}
+	// a reference whose hold got too long is lost, and stays so, also when its path ends the hold with the stream
+	const bool still_lost = next.lost && mc->hold == HOLD_LOST && mc->ref_source == source;
+	next.hold = held ? v.hold : still_lost ? HOLD_LOST : HOLD_NONE;
 	if (restart) {
 		next.epoch++;
 		next.restarts++;

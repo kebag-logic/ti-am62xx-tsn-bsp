@@ -40,6 +40,7 @@ enum oddity {
 	MR_RENUMBERED,                  // toggled, and sequence_num starts at 0 again, after 126
 	STOPS, UNBOUND,                 // no PDU any more, or the input unbound, 1 s after the first
 	UNBOUND_LATE,                   // unbound 16.5 s after it: the hold is lost by then
+	BOUND_AGAIN,                    // unbound 1 s after it, and bound again 1.5 s later
 	RETURNS,                        // no PDU from 1 s to 17 s after the first
 };
 
@@ -100,7 +101,7 @@ static struct fate fate_of(enum oddity o, uint64_t k)
 	case MR_RENUMBERED: f.mr = f.renumbered = k == 1599u; break;    // the PDU after sequence_num 126
 	case STOPS: f.lost = k >= 8000u; break;
 	case RETURNS: f.lost = k >= 8000u && k < 17u * 8000u; break;
-	case UNBOUND: case UNBOUND_LATE: break; // the board's own doing (change_run)
+	case UNBOUND: case UNBOUND_LATE: case BOUND_AGAIN: break; // the board's own doing (change_run)
 	}
 	return f;
 }
@@ -189,7 +190,7 @@ struct heard {
 // when the board unbinds the input, 0: it stays bound
 static uint64_t unbound_at(const struct change *c)
 {
-	return c->oddity == UNBOUND ? MS(c->tu_ms[0] + 1000u) : c->oddity == UNBOUND_LATE ? MS(c->tu_ms[0] + 16500u) : 0u;
+	return c->oddity == UNBOUND || c->oddity == BOUND_AGAIN ? MS(c->tu_ms[0] + 1000u) : c->oddity == UNBOUND_LATE ? MS(c->tu_ms[0] + 16500u) : 0u;
 }
 
 static struct heard change_run(const struct change *c)
@@ -230,12 +231,17 @@ static struct heard change_run(const struct change *c)
 		now_ns = true_ns + drift + stepped(&c->board, n);
 		if (stepped(&c->board, n) != stepped(&c->board, n - 1u)) {
 			rig_jumps += c->uncounted ? 0u : 1u;
+			rig_steps++;
 		}
 		if (n == MS(c->gm_ms)) {
 			dpb.gm_id++;
 		}
 		if (n == unbound_at(c)) {
 			dpb.sinks[0].bound = dpb.sinks[0].listening = 0;
+			follow(&ls, &st);
+		}
+		if (c->oddity == BOUND_AGAIN && n == unbound_at(c) + MS(1500)) {
+			sink_set(0, REFERENCE_SID, REFERENCE_DMAC, FMT_4CH);
 			follow(&ls, &st);
 		}
 		rig_pass(true_ns);
@@ -275,7 +281,7 @@ static struct heard change_run(const struct change *c)
 		}
 		if (n % 800u == 0u) {
 			media_clock_follow(&mc, clock_source, clock_source == MEDIA_CLOCK_CRF ? &refs[0] :
-					   clock_source >= MEDIA_CLOCK_AAF0 ? &refs[1] : NULL, now_ns);
+					   clock_source >= MEDIA_CLOCK_AAF0 ? &refs[1] : NULL, now_ns, true_ns);
 		}
 	}
 	h.interrupted = q(k, MILAN_SI_STREAM_INTERRUPTED) - interrupted0;
@@ -298,6 +304,9 @@ static bool as_ruled(const struct change *c, const struct heard *h)
 	const uint64_t lost_for = c->gone && c->lost ? MS(c->secs * 1000u - c->tu_ms[0] - 15200u) : 0u;
 	if (h->domain_unlocked < lost_for) {
 		return false;
+	}
+	if (c->oddity == BOUND_AGAIN && h->held) {
+		return false;           // the binding before had the hold
 	}
 	if (c->gone) {
 		return !h->playing && !h->locked && !h->held && h->unlocked == 1u && h->restarts <= c->restarts &&
@@ -375,6 +384,7 @@ static const struct change changes[] = {
 	{.what = "the talker stops in the hold, its stream the clock source", .secs = 25, .tu_ms = {5000, 25000}, .oddity = STOPS, .source = AAF, .gone = true, .restarts = 1},
 	{.what = "the input unbound in the hold", .secs = 25, UNCERTAIN, .oddity = UNBOUND, .gone = true},
 	{.what = "the input unbound in the hold, the clock source", .secs = 25, UNCERTAIN, .oddity = UNBOUND, .source = AAF, .gone = true, .restarts = 1},
+	{.what = "unbound in the hold, bound again within 5 s: no hold", .secs = 10, UNCERTAIN, .oddity = BOUND_AGAIN, .silent_ms = 1520, .unlocked = 1},
 	{.what = "unbound once the hold is lost, the clock source", .secs = 30, .tu_ms = {5000, 25000}, .oddity = UNBOUND_LATE, .source = AAF, .gone = true, .lost = true, .restarts = 1},
 	{.what = "the talker away for 16 s in the hold: another one after it", .secs = 25, .tu_ms = {5000, 23000}, .oddity = RETURNS, .silent_ms = 16010, .interrupted = 1, .unlocked = 1},
 	// the clock source with tu alone: the domain stays locked, and its rate is measured again after it

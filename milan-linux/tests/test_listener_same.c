@@ -32,7 +32,7 @@
 #define US 1000ll
 #define MS 1000000ll
 
-static struct gptp_reading clock_now = {.gptp = 1700000000000 * MS, .mono = 5000 * MS, .jumps = 3};
+static struct gptp_reading clock_now = {.gptp = 1700000000000 * MS, .mono = 5000 * MS, .jumps = 3, .steps = 3};
 static int64_t mono_now = 7000 * MS;
 
 static struct gptp_reading test_gptp_read(const struct gptp_time *g);
@@ -249,6 +249,7 @@ static void next_slot(int64_t until)
 	peeked = false;
 	slot++;
 	clock_now.jumps += slot == STEP_AT;
+	clock_now.steps += slot == STEP_AT;
 	if (slot % 50u == 0u) {
 		print_counters();
 	}
@@ -327,6 +328,7 @@ static int test_eventfd_write(int fd, eventfd_t value)
 	int64_t before = clock_now.gptp;
 	advance(APPLY_NS);
 	clock_now.jumps += changes == STEP_CHANGE;
+	clock_now.steps += changes == STEP_CHANGE;
 	empty();
 	(void)put_all(over_change, sizeof over_change / sizeof over_change[0], changes++, before);
 	return 0;

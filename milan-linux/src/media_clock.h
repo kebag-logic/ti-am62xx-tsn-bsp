@@ -96,7 +96,7 @@ struct media_ref {
 // The receive path's side: a point of its clock `samples` after the run's
 // first point. new_run starts a run at this point (samples 0).
 void media_ref_point(struct media_ref *r, bool new_run, bool locked, int64_t ts, uint64_t samples);
-// The path lost the clock (an interruption, an unbinding): the run ends, and a hold with it.
+// The path lost the clock (an interruption, an unbinding): the run ends, and the timeline waits in no hold for it.
 void media_ref_unlock(struct media_ref *r);
 // The path holds through uncertain time, HOLD_ON or HOLD_LOST (uncertain.h): the run has ended, and the timeline
 // holds over without a limit, as the reference is not lost. The path's next point starts the return (media_ref hold),
@@ -143,15 +143,17 @@ struct media_clock {
 	uint8_t lost;                   // following: the reference was lost at lost_at, and that is not a restart yet
 	uint8_t hold;                   // following: the reference's hold through uncertain time (enum hold_state)
 	uint64_t restarts;              // epochs after the first
-	int64_t lost_at;                // gPTP ns
+	int64_t lost_at;                // on CLOCK_MONOTONIC_RAW, ns
 	uint32_t ref_mr;                // following: the reference's mr count at the anchor
 };
 
 // The writer's side: INTERNAL, origin 0, epoch 0.
 void media_clock_init(struct media_clock *mc);
 // Follow `source`, whose reference is `ref` (NULL for INTERNAL, or for an
-// input that has no receive path), at gPTP time `now`.
-void media_clock_follow(struct media_clock *mc, unsigned source, const struct media_ref *ref, int64_t now);
+// input that has no receive path), at gPTP time `now`. `mono` is
+// CLOCK_MONOTONIC_RAW then: a lost reference is waited for by that, which no
+// step of gPTP time moves.
+void media_clock_follow(struct media_clock *mc, unsigned source, const struct media_ref *ref, int64_t now, int64_t mono);
 
 // The readers' side. Each reader keeps its own view, media_clock_init's
 // (INTERNAL) at first: media_clock_read refreshes it from the timeline, and

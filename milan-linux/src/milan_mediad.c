@@ -617,7 +617,7 @@ static void report(const struct milan_media *m, const struct gptp_time *clk)
 // input k's. A source whose receive path does not run here has no reference:
 // the media clock is then not locked to it (media_clock.h).
 static void follow_clock_source(struct media_clock *mc, const struct milan_dp *dp, struct media_ref *refs, bool crf,
-				unsigned n_inputs, int64_t now)
+				unsigned n_inputs, const struct gptp_reading *now)
 {
 	struct milan_dp d;
 	// Contention is not a request for INTERNAL. A transient fallback can
@@ -633,7 +633,7 @@ static void follow_clock_source(struct media_clock *mc, const struct milan_dp *d
 	} else if (source >= MEDIA_CLOCK_AAF0 && source - MEDIA_CLOCK_AAF0 < n_inputs) {
 		ref = &refs[1 + source - MEDIA_CLOCK_AAF0];
 	}
-	media_clock_follow(mc, source, ref, now);
+	media_clock_follow(mc, source, ref, now->gptp, now->mono);
 }
 
 // The headphone jack's channels: a stereo pair (the AEM's "Jack Out L" and "Jack Out R")
@@ -1678,7 +1678,8 @@ static int run(int argc, char **argv)
 		m.gptp_rate_ppb = (int64_t)((gptp_time_rate(&clk) - 1.0) * 1e9);
 		m.gptp_residual_ns = clk.residual_ns;
 		m.gptp_calibrated = clk.calibrated;
-		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, gptp_now(&clk));
+		const struct gptp_reading read_at = gptp_read(&clk);
+		follow_clock_source(&mclock, dp, refs, opt.crf, opt.listener ? (unsigned)nl : 0u, &read_at);
 		if (telemetry) {
 			media_tm_roll(&(struct mtm_tick){.now = milan_mono_ns(), .gptp_now = gptp_now(&clk), .clock = &mclock,
 							 .talker_loop = loops ? &lp[0] : NULL, .listener_loop = loops ? &lp[1] : NULL});

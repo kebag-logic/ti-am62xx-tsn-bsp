@@ -196,7 +196,7 @@ static void latch(struct gptp_time *g)
 
 // Publish a new model to the real-time path: readers on copy 1 while copy 0 is written, then on copy 0 while
 // copy 1 is.
-static void publish(struct gptp_time *g, int64_t mono, int64_t phc, double rate, uint32_t jumps)
+static void publish(struct gptp_time *g, int64_t mono, int64_t phc, double rate, uint32_t jumps, uint32_t steps)
 {
 	for (unsigned i = 0; i < 2; ++i) {
 		struct gptp_model *m = &g->model[i];
@@ -205,6 +205,7 @@ static void publish(struct gptp_time *g, int64_t mono, int64_t phc, double rate,
 		atomic_store_explicit(&m->phc_ref, phc, memory_order_relaxed);
 		atomic_store_explicit(&m->rate, rate, memory_order_relaxed);
 		atomic_store_explicit(&m->jumps, jumps, memory_order_relaxed);
+		atomic_store_explicit(&m->steps, steps, memory_order_relaxed);
 	}
 }
 
@@ -293,7 +294,7 @@ void gptp_time_feed(struct gptp_time *g, int64_t mono, int64_t phc, uint32_t phc
 		}
 	}
 
-	publish(g, mono, anchor, rate, jumps);
+	publish(g, mono, anchor, rate, jumps, g->steps);
 	if (!g->calibrated) {
 		g->calibrated = true;   // once, before the real-time threads start: they read it plain
 	}

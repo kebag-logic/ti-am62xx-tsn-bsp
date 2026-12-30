@@ -341,13 +341,21 @@ static void hold_show(struct input *in)
 	in->rep.hold_reason = in->hold.reason;
 }
 
-// The input has no stream to play any more: its clock's run ends, and a hold
-// with it, for the board's timeline and the report too
+// No stream arrives: its clock's run ends, and neither the board's timeline nor
+// the report waits in a hold for it. The input's own hold goes on: a stream
+// that is back within it still has uncertain time (hold_update ends it)
+static void stream_absent(struct input *in)
+{
+	in->rep.hold = HOLD_NONE;
+	in->rep.hold_reason = 0;
+	media_track_end(&in->track, in->ref);
+}
+
+// The input has no stream to play any more: a hold ends with it
 static void stream_gone(struct input *in)
 {
 	in->hold = (struct hold){0};
-	hold_show(in);
-	stream_clock_end(in);
+	stream_absent(in);
 }
 
 // nothing played for interrupt_ns: the playback stops, and is placed again
@@ -362,7 +370,7 @@ static void stop_playback(const struct listener *ls, struct input *in)
 	in->on_clock = 0;
 	in->skipped = 0;
 	in->held = false;
-	stream_gone(in);
+	stream_absent(in);
 }
 
 // The Stream Data AVTPDUs of the destinations in macs[0..n-1] (a subtype under

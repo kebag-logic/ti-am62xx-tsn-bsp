@@ -25,7 +25,8 @@
 //
 // Only a change counts. What was already uncertain when the input locked is its
 // normal state, until it ends. The end of the talker's tu counts once, as its
-// timestamps are others from then on; that of this system's 2 s is no change.
+// timestamps are others from then on; that of this system's 2 s is no change,
+// but another discontinuity within them is.
 // So a talker that always sets tu can be played, and does not end in HOLD_LOST.
 //
 // Each thread that receives a stream has its own of both, on CLOCK_MONOTONIC_RAW,
@@ -63,19 +64,14 @@ static inline void own_time_discontinuity(struct own_time *o, int64_t mono)
 
 // At every reading of the thread. A discontinuity is a step of the PHC, which
 // flexptpd counts as it makes it, before the time model takes it, and the
-// model's own step: a jump it counted, or one that nobody counted, which shows
-// as gPTP time moving further than the monotonic clock by more than a
-// re-anchoring does (GPTP_STEP_NS) and more than the clocks' rates can differ
-// (GPTP_UNRATED_PPM). Returns how far gPTP time stepped since the last reading,
-// 0 for not at all. All of it comes from the one reading, so a step is seen
-// whole and once.
+// model's own step (gptp_time.h), whoever counted it. Returns how far gPTP time
+// stepped since the last reading, 0 for not at all. The time and the model's
+// count come from one reading, so a step is seen whole and once.
 static inline int64_t own_time_pass(struct own_time *o, const struct gptp_time *clk, const struct gptp_reading *now)
 {
 	const uint32_t phc_steps = gptp_phc_steps(clk);
-	const int64_t passed = now->mono - o->last.mono;
-	const int64_t moved = now->gptp - o->last.gptp - passed;
-	const int64_t steady = GPTP_STEP_NS + passed / 1000000 * GPTP_UNRATED_PPM;
-	const bool stepped = o->seen && (now->jumps != o->last.jumps || moved > steady || moved < -steady);
+	const int64_t moved = (now->gptp - o->last.gptp) - (now->mono - o->last.mono);
+	const bool stepped = o->seen && now->steps != o->last.steps;
 	if (stepped || (o->seen && phc_steps != o->phc_steps)) {
 		own_time_discontinuity(o, now->mono);
 	}
@@ -95,9 +91,11 @@ static inline void own_time_grandmaster(struct own_time *o, uint64_t gm_id, int6
 	o->gm_id = gm_id;
 }
 
-static inline bool own_time_uncertain(const struct own_time *o, int64_t mono)
+// When this system's time became uncertain: at the last discontinuity, on
+// CLOCK_MONOTONIC_RAW. 0 while it is certain.
+static inline int64_t own_time_uncertain(const struct own_time *o, int64_t mono)
 {
-	return o->discontinuity && mono - o->at_ns < UNCERTAIN_NS;
+	return o->discontinuity && mono - o->at_ns < UNCERTAIN_NS ? o->at_ns : 0;
 }
 
 // ---- an input's hold
@@ -109,26 +107,28 @@ enum hold_state { HOLD_NONE, HOLD_ON, HOLD_LOST };
 struct hold {
 	uint8_t state;                  // enum hold_state
 	uint8_t reason;                 // HOLD_BY_*, of the last uncertain moment; 0 without a hold
-	uint8_t normal;                 // HOLD_BY_* that were so when the input locked, and are still: not counted
+	// what was so already when the input locked, and is not counted:
+	bool normal_tu;                 // tu, as long as it stays set
+	int64_t normal_own;             // the discontinuity of this system's time (own_time_uncertain)
 	int64_t since_ns;               // the hold's first uncertain moment
 	int64_t last_ns;                // and its last
 };
 
-// At each PDU of the stream, with its tu and this system's own verdict. locked: the input is.
-static inline void hold_update(struct hold *h, bool locked, bool tu, bool own, int64_t mono)
+// At each PDU of the stream, with its tu and own_time_uncertain()'s verdict. locked: the input is.
+static inline void hold_update(struct hold *h, bool locked, bool tu, int64_t own, int64_t mono)
 {
-	const uint8_t is = (uint8_t)((tu ? HOLD_BY_TALKER : 0u) | (own ? HOLD_BY_US : 0u));
 	if (h->state != HOLD_NONE && mono - h->last_ns >= HOLD_END_NS) {
 		h->state = HOLD_NONE;   // over, before this moment: that is another hold's
 		h->reason = 0;
 	}
 	if (h->state == HOLD_NONE && !locked) {
-		h->normal = is;
+		h->normal_tu = tu;
+		h->normal_own = own;
 		return;
 	}
-	const uint8_t ended = (uint8_t)(h->normal & ~is & HOLD_BY_TALKER);
-	const uint8_t counted = (uint8_t)((is & ~h->normal) | ended);
-	h->normal &= is;
+	const uint8_t counted = (uint8_t)((tu != h->normal_tu ? HOLD_BY_TALKER : 0u) |
+					  (own != 0 && own != h->normal_own ? HOLD_BY_US : 0u));
+	h->normal_tu = h->normal_tu && tu;
 	if (counted != 0u) {
 		if (h->state == HOLD_NONE) {
 			h->state = HOLD_ON;

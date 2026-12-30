@@ -57,7 +57,7 @@ static struct playout pob;
 static struct media_ref refs[1 + MILAN_MEDIA_MAX_AAF]; // [0] the CRF input's, [1 + k] AAF input k's
 static struct media_clock mc;
 static struct gptp_time rig_clk;        // its count of the PHC's steps stays 0: a step is the reading's jump
-static uint32_t rig_jumps;
+static uint32_t rig_jumps, rig_steps;      // the discontinuities flexptpd counted, and the model's
 static unsigned clock_source;
 static int64_t now_ns;
 
@@ -112,7 +112,7 @@ static void setup(unsigned n, const unsigned *runs)
 	ls.cfg.refs = &refs[1];
 	ls.cfg.mc = &mc;
 	ls.cfg.clk = &rig_clk;
-	rig_jumps = 0;
+	rig_jumps = rig_steps = 0;
 	media_clock_init(&mc);
 	media_clock_init(&ls.clock);
 	clock_source = MEDIA_CLOCK_INTERNAL;
@@ -335,7 +335,7 @@ static void writer(int64_t now)
 // the listener's pass at now_ns, `mono_ns` on the monotonic clock
 static void rig_pass(int64_t mono_ns)
 {
-	pass_time(&ls, &st, &(struct gptp_reading){.gptp = now_ns, .mono = mono_ns, .jumps = rig_jumps});
+	pass_time(&ls, &st, &(struct gptp_reading){.gptp = now_ns, .mono = mono_ns, .jumps = rig_jumps, .steps = rig_steps});
 }
 
 static void tick(void)
@@ -363,7 +363,7 @@ static void tick(void)
 		const struct media_ref *ref = clock_source == MEDIA_CLOCK_CRF ? &refs[0]
 					      : clock_source >= MEDIA_CLOCK_AAF0 ? &refs[1 + clock_source - MEDIA_CLOCK_AAF0]
 					      : NULL;
-		media_clock_follow(&mc, clock_source, ref, now_ns);
+		media_clock_follow(&mc, clock_source, ref, now_ns, now_ns);
 	}
 }
 

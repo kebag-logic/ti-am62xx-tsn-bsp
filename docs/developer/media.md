@@ -91,11 +91,14 @@ Time is uncertain while the talker sets `tu` in its packets, and for 2 s after a
 | the talker numbers its packets from 0 again | they can look like old ones: up to 11 ms silent, once |
 | a timestamp is late or early | it is not judged, and does not count |
 | the board's own time steps | the streams move with it: one interruption, about 2 ms |
+| nothing comes for more than 10 ms | the input unlocks, as at any other time; packets that come back in the hold go by count again |
 | the media clock follows this input | it keeps its rate, locked, until it can follow again; at most one restart then |
-| the stream stops, or is unbound | the hold ends with it: the input unlocks, as at any other time |
+| the input is unbound | the hold ends: the input unlocks, as at any other time |
 | the hold ends | the timestamps place the stream again, with one slip if they differ |
 
 Only a change starts a hold. A talker that sets `tu` in every packet from the first one on is played by count, with no hold.
+
+**Known limit.** With two inputs, both times stepping -1.02 to -1.14 ms at once count three interruptions, not one. At most 1.8 ms are silent.
 
 `milan-dp` shows it as `listener_hold` and `crf_hold`: `none`, `hold` or `lost`. `listener_hold_reason` says whose time it is.
 

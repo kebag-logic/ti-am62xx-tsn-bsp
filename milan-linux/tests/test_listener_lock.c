@@ -436,7 +436,7 @@ static void board(unsigned k)
 	if (now_ns >= next_follow) {
 		next_follow = now_ns + 100000000;
 		media_clock_follow(&mc, source, source >= MEDIA_CLOCK_AAF0 ? &refs[source - MEDIA_CLOCK_AAF0] : NULL,
-				   now_ns);
+				   now_ns, now_ns);
 	}
 	media_clock_read(&mc, &ls.clock);
 	if (now_ns >= next_report) {

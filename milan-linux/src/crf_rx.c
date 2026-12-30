@@ -152,7 +152,7 @@ struct grid {
 	uint64_t run_events;            // the events since it, at the nominal step
 };
 
-static void stream_gone(struct crf_rx *x);
+static void stream_absent(struct crf_rx *x, struct milan_media_crf *r);
 
 // no Milan PDU of the stream processed for interrupt_ns (Milan v1.2 Table 5.6
 // STREAM_INTERRUPTED): unlocked, and waiting for the next to start the grid over
@@ -168,7 +168,7 @@ static void interrupt(struct crf_rx *x, struct milan_media_crf *r, enum cstate *
 	}
 	r->stream_interrupted++;
 	r->milan.value[MILAN_SI_STREAM_INTERRUPTED]++;
-	stream_gone(x);
+	stream_absent(x, r);
 	*state = C_WAITING;
 	*have_seq = false;
 	g->have = false;
@@ -300,15 +300,22 @@ static void hold_show(struct crf_run *r)
 	r->rep.hold_reason = r->hold.reason;
 }
 
-// The input has no stream any more: unlocked, and a hold ends with it, for the
-// board's timeline (set_locked) and the report too
+// No stream arrives: unlocked, and neither the board's timeline (set_locked) nor
+// the report waits in a hold for it. The input's own hold goes on: a stream
+// that is back within it still has uncertain time (hold_update ends it)
+static void stream_absent(struct crf_rx *x, struct milan_media_crf *r)
+{
+	r->hold = HOLD_NONE;
+	r->hold_reason = 0;
+	set_locked(x, r, false);
+	r->active = 0;
+}
+
+// The input has no stream any more: a hold ends with it
 static void stream_gone(struct crf_rx *x)
 {
-	struct crf_run *r = x->run;
-	r->hold = (struct hold){0};
-	hold_show(r);
-	set_locked(x, &r->rep, false);
-	r->rep.active = 0;
+	x->run->hold = (struct hold){0};
+	stream_absent(x, &x->run->rep);
 }
 
 // A PDU whose timestamp is not laid on the grid, as it may not be gPTP time:

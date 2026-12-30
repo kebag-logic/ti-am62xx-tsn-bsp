@@ -957,7 +957,7 @@ static void clock_followed(bool left)
 		} else {
 			media_ref_unlock(&ref);
 		}
-		media_clock_follow(&mc, left && k >= 60u ? MEDIA_CLOCK_AAF0 + 1 : MEDIA_CLOCK_AAF0, &ref, now);
+		media_clock_follow(&mc, left && k >= 60u ? MEDIA_CLOCK_AAF0 + 1 : MEDIA_CLOCK_AAF0, &ref, now, now);
 		clock_tick(&mc);
 		if (k == 49u) {
 			CHECK(s->window[MTM_1S].samples > 5u && s->window[MTM_1S].max == 0 && s->window[MTM_1S].min == 0,

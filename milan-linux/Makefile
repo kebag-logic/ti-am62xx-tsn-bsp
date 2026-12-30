@@ -802,9 +802,9 @@ $(LISTENER_HOLD): tests/test_listener_hold.c tests/listener_rig.h src/listener.c
 $(O)/test_crf_hold: tests/test_crf_hold.c src/crf_rx.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c src/*.h
 	@mkdir -p $(O)
 	$(CC) $(OWN_CFLAGS) -o $@ tests/test_crf_hold.c src/crf.c src/aaf.c src/media.c src/shmblk.c src/media_clock.c src/datapath.c src/gptp_time.c -lm -lpthread -lrt
-$(O)/test_uncertain: tests/test_uncertain.c src/uncertain.h src/gptp_time.h src/gptp_shm.h
+$(O)/test_uncertain: tests/test_uncertain.c src/gptp_time.c src/uncertain.h src/gptp_time.h src/gptp_shm.h
 	@mkdir -p $(O)
-	$(CC) $(OWN_CFLAGS) -o $@ tests/test_uncertain.c
+	$(CC) $(OWN_CFLAGS) -o $@ tests/test_uncertain.c src/gptp_time.c -lm
 check: check-hold
 .PHONY: check-hold
 check-hold: $(LISTENER_HOLD) $(O)/test_crf_hold $(O)/test_uncertain
