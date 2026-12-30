@@ -11,6 +11,8 @@ The driver's own dp83867_boot_train, dp83867_read_ctrl1000 and dp83867_phy_reset
 - A PHY that is not as the probe left it at the first attach is reset.
 - One bad read of CTRL1000, at each place and of each kind, never puts a test mode or another role into the register.
   At probe training starts all the same. At the first attach the PHY is reset.
+- Each role bit of CTRL1000, and each bit of BMCR that stops training, is looked at on its own.
+- The limit: two reads running that are wrong in the same way are taken for the register.
 - If no two reads running agree, nothing is written to CTRL1000, the probe does not fail, and the attach resets the PHY.
 - Each mutant fails its case, and so does the driver without 0064.
 """
@@ -106,13 +108,13 @@ static int genphy_restart_aneg(struct phy_device *p) { puts("training"); return 
 """
 
 MAIN = r"""
-// each argument is a step: probe, attach, eee (something changed it), bad=NTH,WORD (that read of CTRL1000 from here on;
+// each argument is a step: probe, attach, eee (something changed it), flip=REG,BITS (the same for a register), bad=NTH,WORD (that read of CTRL1000 from here on;
 // WORD -1: one bit late, -2: one bit early, below that an error)
 int main(int argc, char **argv)
 {
 	struct dp83867_private priv = {0};
 	struct phy_device phydev = { &priv };
-	int nth, word;
+	int nth, word, r, bits;
 
 	reset_values();
 	for (int i = 1; i < argc; i++) {
@@ -122,6 +124,8 @@ int main(int argc, char **argv)
 			printf("attach %d\n", dp83867_phy_reset(&phydev));
 		else if (!strcmp(argv[i], "eee"))
 			eee = 6;
+		else if (sscanf(argv[i], "flip=%i,%i", &r, &bits) == 2)
+			reg[r] ^= bits;
 		else if (sscanf(argv[i], "bad=%d,%i", &nth, &word) == 2) {
 			bad_read[bad_count] = ctrl1000_reads + nth;
 			bad_word[bad_count++] = word;
@@ -138,6 +142,9 @@ RESET = 'end 05e1 0300 6'
 WORDS = ('0xffff', '0', '-1', '-2')              # no answer, all zeros, one bit late, one bit early
 READS_AT_PROBE = 2
 READ_ERROR = '-5'
+# single bits: BMCR reset, autonegotiation on, power-down, isolate; the offer at 100; CTRL1000 test modes, role, offer
+CHANGES = {0: ('0x8000', '0x1000', '0x0800', '0x0400'), 4: ('0x0100', '0x0400'),
+           9: ('0x8000', '0x4000', '0x2000', '0x1000', '0x0800', '0x0400', '0x0200', '0x0100')}
 
 
 def extracted(text):
@@ -169,8 +176,9 @@ def good_reads(exe):
 
 
 def changed_before_the_attach(exe):
-    """Something changed the PHY since the probe: the first attach resets it."""
-    assert run(exe, 'probe', 'eee', 'attach')[-3:] == ['reset', 'attach 0', RESET]
+    """Something changed the PHY since the probe, one bit is enough: the first attach resets it."""
+    for step in ('eee', *(f'flip={reg},{bit}' for reg, bits in CHANGES.items() for bit in bits)):
+        assert run(exe, 'probe', step, 'attach')[-3:] == ['reset', 'attach 0', RESET], step
 
 
 def one_bad_read_at_probe(exe):
@@ -195,6 +203,12 @@ def another_role_at_the_attach(exe):
         assert run(exe, 'probe', f'bad=1,{word}', 'attach')[-3:] == ['reset', 'attach 0', RESET], word
 
 
+def two_equal_wrong_reads(exe):
+    """The limit: 0x0300 read one bit late twice running is written back as 0x0601, a preference for master."""
+    lines = run(exe, 'bad=1,-1', 'bad=2,-1', 'probe', 'attach')
+    assert 'ctrl1000 0601' in lines and lines[-1] == 'end 0101 0601 0', lines
+
+
 def no_two_reads_agree(exe):
     """CTRL1000 is not written, the probe does not fail, and the attach resets the PHY."""
     for words in (['0xffff'] * 4, ['0xffff', '0x300', '0xffff', '0x601'], ['0x8300'] * 4, [READ_ERROR] * 4):
@@ -203,7 +217,7 @@ def no_two_reads_agree(exe):
 
 
 CASES = (good_reads, changed_before_the_attach, one_bad_read_at_probe, one_bad_read_at_the_attach, another_role_at_the_attach,
-         no_two_reads_agree)
+         two_equal_wrong_reads, no_two_reads_agree)
 AGREE = 'gig >= 0 && gig == last &&\n\t\t    !(gig & DP83867_CTRL1000_TEST_MODE)'
 MUTANTS = (
     ('one read is enough', AGREE, 'gig >= 0 && !(gig & DP83867_CTRL1000_TEST_MODE)', one_bad_read_at_probe),
@@ -215,6 +229,11 @@ MUTANTS = (
      no_two_reads_agree),
     ('the attach does not look at CTRL1000', ' && gig == dp->boot_ctrl1000 &&', ' &&', one_bad_read_at_the_attach),
     ('the attach looks at the offer only', 'gig == dp->boot_ctrl1000', '(gig & 0x300) == 0x200', another_role_at_the_attach),
+    *((f'the attach does not look at CTRL1000 bit {bit}', 'gig == dp->boot_ctrl1000', f'(gig & ~BIT({bit})) == (dp->boot_ctrl1000 & ~BIT({bit}))',
+       changed_before_the_attach) for bit in (15, 14, 13, 12, 11, 10, 9, 8)),
+    *((f'the attach does not look at {bit}', 'bmcr & (BMCR_RESET | BMCR_PDOWN | BMCR_ISOLATE | BMCR_ANENABLE)',
+       f'bmcr & ~{bit} & (BMCR_RESET | BMCR_PDOWN | BMCR_ISOLATE | BMCR_ANENABLE)', changed_before_the_attach)
+      for bit in ('BMCR_RESET', 'BMCR_PDOWN', 'BMCR_ISOLATE')),
     ('the half duplex offer stays', '(gig & ~ADVERTISE_1000HALF)', '(gig)', good_reads),
     ('trained for each attach', '\t\tdp->boot_training = false;\n', '', good_reads),
 )

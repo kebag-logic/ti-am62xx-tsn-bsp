@@ -88,6 +88,7 @@ read again, checked against that PHYSTS. Checks:
   unreadable word adds one retry. A fault or error on retry propagates, otherwise the driver holds the link down.
   stat1000_table.py gives the driver's function every value at both reads, and compares it with genphy_read_lpa.
 - 0063: a fault bit without the partner's offer of 1000 Mb/s, bits 11 and 10, is no fault but a word read one bit late.
+  Two late words that have an offer bit, 0xf801 and 0x8803, still stop the PHY: the known limits.
 - 0064, the training at probe, has its own test: test-boot-training.py.
 
 Fixtures are retained in WORKDIR.
@@ -494,13 +495,16 @@ NOT_ANSWERED = {                                 # polls that the link is held d
     'link back, all three STAT1000 0xffff': 1, 'link back, STAT1000 #2 misread as 0xfffe': 1,
     'link back, STAT1000 #2 0xffff, #3 0xfffe': 1, DROP: 1, CABLE_OUT: 1,
     'link back, STAT1000 #2 0xf001 (0x7800 a bit late)': 1, 'link back, STAT1000 #2 0xffff, #3 0xf001': 1,
+    'link back, STAT1000 #2 0xf0ff (0x787f, 127 idle errors, a bit late)': 1,
+    'link back, STAT1000 #2 0xf101 (0x7880, 128 idle errors, a bit late)': 1,
     'link back, STAT1000 #2 0x803f (register 13 a bit late)': 1, 'link back, STAT1000 #2 0x8003 (LPA a bit late)': 1,
     "link back, a fault without the partner's offer at 3 polls": 3}
 STOPPED = {                                      # the error that stops the PHY
     'link back, STAT1000 #2 -EIO': -5, 'link back, STAT1000 #2 0xffff, #3 -EIO': -5,
     'link back, a real master/slave fault, cleared by its read': -67, 'link back, STAT1000 #1 0xffff, #2 a real fault': -67,
     'link back, a real fault with one idle error': -67, 'link back, a real fault, the partner offers 1000 half only': -67,
-    'link back, STAT1000 #2 0xf801 (0x7c00 a bit late)': -67,       # the limit
+    'link back, STAT1000 #2 0xf801 (0x7c00 a bit late)': -67,       # the two known limits
+    'link back, STAT1000 #2 0x8803 (LPA with PAUSE a bit late)': -67,
     'link back, STAT1000 #2 0xffff, #3 a real fault': -67,
     'link back, STAT1000 #2 0xffff, with an interrupt': -67}
 SPEED_UNKNOWN, DUPLEX_UNKNOWN, ROLE_UNKNOWN = '-1', '255', '1'

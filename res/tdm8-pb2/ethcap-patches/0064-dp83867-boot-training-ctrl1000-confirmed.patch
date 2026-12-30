@@ -1,5 +1,5 @@
 From: Kebag-Logic <noreply@kebag-logic.com>
-Subject: [PATCH] net: phy: dp83867: boot training never writes back a bad CTRL1000
+Subject: [PATCH] net: phy: dp83867: boot training: confirm CTRL1000 before the write
 
 Read in the code and shown on a model, not seen on a board.
 
@@ -14,19 +14,25 @@ word stayed until the port was closed and opened.
 
 Now:
 
-- CTRL1000 is read until two reads running agree, four times at most. A
-  word with a test mode is no such value.
-- If none is found, or a read ends with an error, the register is not
-  written. The probe goes on and says so. The attach resets the PHY, and
-  training starts there.
-- The first attach compares the whole word with the one that was written.
-  Any other value takes the normal reset, as before.
+- CTRL1000 is read until two reads running give the same word, four times
+  at most. A read that ends with an error, and a word with a test mode, do
+  not count.
+- If no two do, the register is not written. The probe goes on and says so.
+  The attach resets the PHY, and training starts there.
+- The first attach compares the whole word with the one that was written,
+  no longer the offer alone. If it differs, the PHY is reset.
 
 With good reads the PHY gets the same writes as before, but CTRL1000 is
 read twice, and written also if it has the offer already.
 
-What stays: phylib's genphy_config_advert changes the same two bits in the
-same way each time the port opens. That is a change for mainline.
+What stays:
+
+- Two reads running that are wrong in the same way are taken for the word.
+  Two late reads of 0x0300 give 0x0601: the right offer, and the preference
+  for master (bit 10), which counts only as the PHY chooses the role
+  itself.
+- phylib's genphy_config_advert changes the same two bits in the same way
+  each time the port opens. That is a change for mainline.
 ---
 --- a/drivers/net/phy/dp83867.c
 +++ b/drivers/net/phy/dp83867.c
@@ -38,7 +44,7 @@ same way each time the port opens. That is a change for mainline.
  	u32 rx_id_delay;
  	u32 tx_id_delay;
  	u32 tx_fifo_depth;
-@@ -2189,12 +2190,34 @@
+@@ -2190,12 +2191,34 @@
  
  static int dp83867_phy_reset(struct phy_device *phydev);
  
@@ -74,7 +80,7 @@ same way each time the port opens. That is a change for mainline.
  
  	ret = dp83867_phy_reset(phydev);
  	if (ret)
-@@ -2213,8 +2236,16 @@
+@@ -2214,8 +2237,16 @@
  	ret = phy_write(phydev, MII_ADVERTISE, ADVERTISE_CSMA | ADVERTISE_100FULL);
  	if (ret)
  		return ret;
@@ -93,7 +99,7 @@ same way each time the port opens. That is a change for mainline.
  	if (ret)
  		return ret;
  	ret = genphy_restart_aneg(phydev);
-@@ -2600,9 +2631,8 @@
+@@ -2601,9 +2632,8 @@
  		int gig = phy_read(phydev, MII_CTRL1000);
  
  		dp->boot_training = false;

@@ -10,8 +10,7 @@ bad reads.
 
 A word read one bit late can have bit 15 set and no reserved bit:
 
-- This PHY is master, so bit 14 moves up: 0x7800 reads as 0xf001. So does
-  every word of a master with fewer than 128 idle errors.
+- This PHY is master, so bit 14 moves up: 0x7800 reads as 0xf001.
 - The extra clock edge falls in the register address. Then another register
   answers, one bit late, whatever this PHY's role: register 13 as an MMD
   access left it, 0x401f, as 0x803f, or LPA of a partner without 100 Mb/s,
@@ -27,9 +26,17 @@ If a PHY should report a fault without the partner's offer, the link is
 held down at each poll, counted in link_up_fault_unread, and comes up once
 the fault is over. It has no link then either way.
 
-What stays: this PHY is master, and the partner also offers 1000 Mb/s half
-duplex, so 0x7c00 reads as 0xf801. Nothing in that word shows that it is
-wrong. It stops the PHY, as in mainline.
+What stays, as in mainline: late words that have an offer bit too. Nothing
+in them shows that they are wrong, and they stop the PHY. Known are two:
+
+- This PHY is master, and the partner also offers 1000 Mb/s half duplex:
+  0x7c00 reads as 0xf801.
+- LPA answers instead, of a partner that offers 1000 Mb/s only, with
+  symmetric PAUSE: 0xc401 reads as 0x8803. Bit 11 is the PAUSE bit there.
+
+The low bits of STAT1000 count idle errors, so the exact words vary: 0x7801
+reads as 0xf003. Up to 127 errors change nothing of the above. From 128 on
+they reach the reserved bits, and the word is a bad read for that reason.
 ---
 --- a/drivers/net/phy/dp83867.c
 +++ b/drivers/net/phy/dp83867.c
@@ -52,17 +59,20 @@ wrong. It stops the PHY, as in mainline.
  }
  
  /* genphy_read_lpa of a polled PHY, which does not take an unanswered read of
-@@ -875,9 +879,10 @@
+@@ -874,10 +878,12 @@
+  * the PHY until the port is opened again.
   *
   * A read clears the fault bit (SNLS484J table 8-11). So the first readable
-  * value decides: with the bit it is a fault, whatever a later read shows. A word
+- * value decides: with the bit it is a fault, whatever a later read shows. A word
 - * read one bit late can look like that too, if this PHY is master: 0x7c00 reads
 - * as 0xf801. It stops the PHY, as in phylib. After an unread value the link is
 - * held down for this poll, and the next one reads everything again.
-+ * read one bit late can still look like that, if this PHY is master and the
-+ * partner also offers 1000 Mb/s half duplex: 0x7c00 reads as 0xf801. It stops
-+ * the PHY, as in phylib. After an unread value the link is held down for this
-+ * poll, and the next one reads everything again.
++ * value decides: with the bit it is a fault, whatever a later read shows. Two
++ * words known, read one bit late, still look like that, and stop the PHY as in
++ * phylib: 0x7c00 as 0xf801, if this PHY is master and the partner also offers
++ * 1000 Mb/s half duplex; and LPA, 0xc401, as 0x8803, if the partner offers
++ * 1000 Mb/s only, with PAUSE. After an unread value the link is held down for
++ * this poll, and the next one reads everything again.
   *
   * Returns 1 for a held link.
   */
