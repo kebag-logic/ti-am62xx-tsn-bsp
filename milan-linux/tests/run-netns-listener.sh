@@ -97,7 +97,8 @@ echo "[INFO] B $([ "$(fb listener_locked)" = 1 ] && echo locked || echo "not loc
 # One read of B's blocks per snapshot, timed, as run-netns-4x4.sh does: on a
 # loaded host, six separate reads stretched the window past SECS and the rate
 # read high (8100+/s for 8000/s).
-snap() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; date +%s.%N; }
+# timed by the file, not by date after it: the start of a program can take a second where the machine is busy
+snap() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; stat -c %.6Y "$1"; }
 g() { sed -n "s/^$2=//p" "$1"; }
 t0=$(snap "$TMP/dp0"); sleep "$SECS"; t1=$(snap "$TMP/dp1")
 SECS_MEASURED=$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.3f", b - a }')

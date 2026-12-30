@@ -118,7 +118,8 @@ echo "[INFO] B's inputs locked: $(fb listener_locked)$(fb listener1_locked)$(fb 
 check "playback servo settled before measuring feedback" "$([ "$(fb playout_locked)" = 1 ]; echo $?)" "after ${i} s"
 # one read of B's blocks per snapshot (and of A's, for its talkers' counters), timed: on a loaded host the
 # 25 separate reads a snapshot once took stretched the window past SECS, and the rates read high (8100+/s)
-snap() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; "$B/milan-dp" "$DPA" "$MDA" 2>/dev/null > "$1.a"; date +%s.%N; }
+# timed by the file, not by date after it: the start of a program can take a second where the machine is busy
+snap() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; "$B/milan-dp" "$DPA" "$MDA" 2>/dev/null > "$1.a"; stat -c %.6Y "$1"; }
 # quadlet q of what GET_COUNTERS serves for a stream: milan-dp's "<stream>=valid:<v> binds:<n> <q0> ... <q11>"
 served() { sed -n "s/^$2=//p" "$1" | awk -v q="$3" '{ print $(q + 3) }'; }
 per_s() { awk -v a="$1" -v b="$2" -v s="$SECS_MEASURED" -v lo="$3" -v hi="$4" 'BEGIN { r = (b - a) / s; exit !(r > lo && r < hi) }'; echo $?; }
@@ -126,7 +127,7 @@ g() { sed -n "s/^$2=//p" "$1"; }
 rows() { for k in 0 1 2 3; do for f in frames_rx seq_mismatch late_timestamp jumps stream_interrupted underruns; do
 	printf '%s ' "$(g "$1" "$(key listener "$k" "$f")")"; done; done; }
 t0=$(snap "$TMP/dp0")
-p=$(python3 -I "$HERE/playout-pitch.py" "$B/milan-dp" "$DPB" "$MDB" "$SECS")
+p=$(python3 -I "$HERE/playout-pitch.py" "$B/playout-pitch-reader" "$MDB" "$SECS")
 t1=$(snap "$TMP/dp1")
 s0=$(rows "$TMP/dp0"); c0=$(g "$TMP/dp0" crf_pdus)
 s1=$(rows "$TMP/dp1"); c1=$(g "$TMP/dp1" crf_pdus)

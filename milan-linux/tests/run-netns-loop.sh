@@ -114,12 +114,13 @@ echo "[INFO] inputs locked: $(fb listener_locked)$(fb listener1_locked)$(fb list
 # Stream lock describes CRF recovery; the USB feedback servo settles separately.
 check "playback servo settled before measuring feedback" "$([ "$(fb playout_locked)" = 1 ]; echo $?)" "after ${i} s"
 # one read of the blocks per snapshot, timed (as run-netns-4x4.sh: separate reads stretched the window)
-snap() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; date +%s.%N; }
+# timed by the file, not by date after it: the start of a program can take a second where the machine is busy
+snap() { "$B/milan-dp" "$DPB" "$MDB" 2>/dev/null > "$1"; stat -c %.6Y "$1"; }
 g() { sed -n "s/^$2=//p" "$1"; }
 rows() { for k in 0 1 2 3; do for f in frames_rx seq_mismatch late_timestamp jumps stream_interrupted underruns; do
 	printf '%s ' "$(g "$1" "$(key listener "$k" "$f")")"; done; done; }
 t0=$(snap "$TMP/dp0")
-p=$(python3 -I "$HERE/playout-pitch.py" "$B/milan-dp" "$DPB" "$MDB" "$SECS")
+p=$(python3 -I "$HERE/playout-pitch.py" "$B/playout-pitch-reader" "$MDB" "$SECS")
 t1=$(snap "$TMP/dp1")
 s0=$(rows "$TMP/dp0"); c0=$(g "$TMP/dp0" crf_pdus)
 s1=$(rows "$TMP/dp1"); c1=$(g "$TMP/dp1" crf_pdus)

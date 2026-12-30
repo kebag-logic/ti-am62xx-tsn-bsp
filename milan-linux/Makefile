@@ -226,7 +226,7 @@ check-programs: all check-playout-sampling check-backpressure check-phyreg check
 # the daemons on links of their own, each script in a private network namespace: what a controller and the bridges see
 # (check-control), and the streams (check-streams)
 DAEMON_TESTS := all $(O)/rxfail.so $(O)/slowsync.so $(O)/exitcheck.so $(O)/test_softfab_order $(O)/syslogcap.so \
-	$(O)/milan-mediad-fake-start
+	$(O)/milan-mediad-fake-start $(O)/playout-pitch-reader
 .PHONY: check-control check-streams daemon-tests
 # only builds what these two and check-timing run: on many CPUs, before those take a few quiet ones
 daemon-tests: $(DAEMON_TESTS)
@@ -1386,8 +1386,12 @@ check-programs: check-playout-latency
 
 .PHONY: check-playout-pitch
 check-programs: check-playout-pitch
-check-playout-pitch:
-	python3 tests/test_playout_pitch.py
+check-playout-pitch: $(O)/playout-pitch-reader
+	python3 tests/test_playout_pitch.py $<
+# one process that reads the playout's pitch for a whole window (tests/playout-pitch.py)
+$(O)/playout-pitch-reader: tests/playout_pitch_reader.c src/media.c src/shmblk.c src/media.h src/shmblk.h
+	@mkdir -p $(O)
+	$(CC) $(OWN_CFLAGS) -o $@ $(filter %.c,$^) -lrt
 
 # milan-mediad -P against the spellings avb-irq.sh takes for AVB_MEDIAD_PRIO
 # (validation/pb2-tsn/test-irq-napi.sh reads the same table).
