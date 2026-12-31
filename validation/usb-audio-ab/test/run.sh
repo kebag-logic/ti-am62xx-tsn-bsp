@@ -34,6 +34,7 @@ part mutate-none mutate none
 part board-test bash "$H/test/board-test.sh" "$W/board-test"
 part aecp-ctl-test python3 -I "$H/test/aecp-ctl-test.py"
 part runner-test python3 -I "$H/test/runner-test.py" "$W/runner-test"
+part freshness python3 -I "$H/test/freshness.py"
 for how in clean dropout unlogged; do part smoke-$how python3 -I "$H/test/smoke.py" "$W/smoke-$how" $how; done
 
 fail=()

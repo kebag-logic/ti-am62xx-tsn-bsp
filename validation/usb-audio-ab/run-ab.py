@@ -155,8 +155,17 @@ class Run:
         """Stop once anything written since the last call, a process of the run or a signal gives a reason."""
         if self.over:
             return
-        for look in (self.old_or_dead, self.new_events, self.new_samples, self.new_records) if self.units else ():
-            self.stopped = self.stopped or look()
+        if self.units:
+            now = self.bench.now()
+            due = now >= self.looked + 1
+            if due:
+                self.looked = now
+                self.stopped = self.stopped or self.dead_units()
+            # The unit query may block. Read what arrived during it before judging freshness or starting work.
+            for look in (self.new_events, self.new_samples, self.new_records):
+                self.stopped = self.stopped or look()
+            if due:
+                self.stopped = self.stopped or self.stale_progress()
         self.stopped = self.stopped or self.signal       # last: a signal may come while a look waits
         check(not self.stopped, self.stopped)
 
@@ -207,15 +216,15 @@ class Run:
             for line in self.new_lines(name):
                 return f"{name}: {line[:300]}"
 
-    def old_or_dead(self):
-        """Once a second: a unit that ended, no new second or sample for FRESH s. The first look: it may take 10 s."""
-        now = self.bench.now()
-        if now < self.looked + 1:
-            return None
-        self.looked = now
+    def dead_units(self):
+        """Check process state before reading files: this query can wait for an answer."""
         units = [u for u in self.units if u != "cap" or not self.ending]
         if dead := [u for u, state in self.unit_states(units) if state != "active"]:
             return f"not running: {', '.join(dead)}"
+
+    def stale_progress(self):
+        """No current event or sample for FRESH s, after all pending records were read."""
+        now = self.bench.now()
         if not self.ending and self.t0 and now - max(self.second, self.t0) > FRESH:
             return f"events.jsonl: its newest second is {self.second}, now {now:.1f}"
         if self.sampled and now - self.sampled > FRESH:

@@ -30,14 +30,21 @@ if [ "$1" != --inside ]; then
 	# a host that wakes threads late fails the stream checks late: refused here,
 	# with its measurement, before any daemon starts (tests/host_ready.py)
 	python3 -I "$HERE/host_ready.py" talker || exit $?
-	exec sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
+	exec python3 -I "$HERE/talker_wait.py" run sh "$HERE/in-netns.sh" sh "$0" --inside "$B" "${2:-10}"
 fi
 B=$2; SECS=$3
 TMP=$(mktemp -d)
 DP=/milan-dp-talker-$$
 MED=/milan-media-talker-$$
+stop_task_watch() {
+	[ -n "${TASK_WATCH:-}" ] || return 0
+	kill "$TASK_WATCH" 2>/dev/null || true
+	wait "$TASK_WATCH" 2>/dev/null || true
+	TASK_WATCH=
+}
 cleanup() {
 	stop_watch
+	stop_task_watch
 	kill "$CTRLD" "$MEDIAD" 2>/dev/null || true
 	wait 2>/dev/null || true
 	rm -f "/dev/shm$DP" "/dev/shm$MED" "/dev/shm$DP-f" "/dev/shm$MED-f" "/dev/shm$MED-p"
@@ -66,12 +73,13 @@ CTRLD=$!
 "$B/milan-mediad" -i veth0 -S 80 -P 0 -M 480 -B 1000 -d "$DP" -m "$MED" > "$TMP/mediad.log" 2>&1 &
 MEDIAD=$!
 
-fail=0
+fail=0 loss=0
 # <name> <condition result 0/1> <detail>. The status is compared as text: under
 # set -e a "$(test; echo $?)" whose test fails exits before its echo and gives
 # "", which is a FAIL too.
 check() {
-	if [ "$2" = 0 ]; then echo "[PASS] $1: $3"; else echo "[FAIL] $1: $3"; fail=1; fi
+	if [ "$2" = 0 ]; then echo "[PASS] $1: $3"
+	else echo "[FAIL] $1: $3"; if [ "${4:-}" = loss ]; then loss=1; else fail=1; fi; fi
 }
 field() { "$B/milan-dp" "$DP" "$MED" 2>/dev/null | sed -n "s/^$1=//p"; }
 
@@ -81,6 +89,8 @@ field() { "$B/milan-dp" "$DP" "$MED" 2>/dev/null | sed -n "s/^$1=//p"; }
 i=0
 while [ "$i" -lt 20 ] && [ "$(field talker_locked)" != 1 ]; do sleep 1; i=$((i + 1)); done
 echo "[INFO] servo $([ "$(field talker_locked)" = 1 ] && echo locked || echo "not locked (host jitter)") after ${i} s, pitch $(field talker_pitch)"
+python3 -I "$HERE/talker_wait.py" watch "$MEDIAD" "$TMP/wait.json" &
+TASK_WATCH=$!
 # the counters around the record itself (tests/record_bracket.sh): capture.py
 # keeps the frames the kernel received after the start's counts were read, and
 # the end's are read from a copy the housekeeping took after the record's end.
@@ -96,6 +106,7 @@ c0=$(bracket_start "$TMP/hs" "$CAPTURE" counts) || c0=
 c1=$(bracket_end "$TMP/hs" "$CAPTURE" "$SECS" counts moves) || c1=
 crc=0
 wait "$CAPTURE" || crc=$?
+stop_task_watch
 check "the record bracketed by the counters (capture.py --handshake)" "$(bracket_ok "$c0" "$c1" "$crc"; echo $?)" \
 	"start '${c0:-none}', end '${c1:-none}', capture exit $crc"
 u0=${c0% *} o0=${c0#* } u1=${c1% *} o1=${c1#* }
@@ -103,7 +114,7 @@ u0=${c0% *} o0=${c0#* } u1=${c1% *} o1=${c1#* }
 check "every PDU sent" "$([ "$(field talker_send_errors)" = 0 ]; echo $?)" "send errors $(field talker_send_errors)"
 pitch=$(field talker_pitch)
 check "no underrun or overrun while recording" "$(bracket_ok "$c0" "$c1" "$crc" && [ "$u0" = "$u1" ] && [ "$o0" = "$o1" ]; echo $?)" \
-	"underruns $u0 -> $u1, overruns $o0 -> $o1"
+	"underruns $u0 -> $u1, overruns $o0 -> $o1" loss
 check "pitch cancels the host's +80 ppm" "$([ "${pitch:-0}" -ge 999870 ] && [ "${pitch:-0}" -le 999970 ]; echo $?)" \
 	"pitch $pitch (999920 +/- 50 expected)"
 check "level held at its target" "$(awk -v a="$(field talker_level_avg)" -v t="$(field talker_level_target)" \
@@ -112,11 +123,15 @@ check "level held at its target" "$(awk -v a="$(field talker_level_avg)" -v t="$
 	'BEGIN { printf "%.0f", a / 48 * 1000 }') us from USB packet to PDU"
 
 echo "--- aaf-analyze ---"
+aaf() {
 python3 -I "$KIT/aaf-analyze.py" "$TMP/talker.pcap" --stream 0200000000010000 --expect-rate 8000 --rate-tol-ppm 500 \
 	--expect-step-ns 125000 --step-tol-ns 1 --expect-format INT_32BIT --expect-channels 8 \
-	--expect-nsr 48000 --expect-spf 6 --expect-bit-depth 32 --wav "$TMP/talker.wav" || fail=1
+	--expect-nsr 48000 --expect-spf 6 --expect-bit-depth 32 --wav "$TMP/talker.wav" "$@"
+}
+aaf || loss=1
 echo "--- ramp-check ---"
-python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" --min-seconds "$((SECS - 1))" || fail=1
+ramp() { python3 -I "$KIT/ramp-check.py" "$TMP/talker.wav" --min-seconds "$((SECS - 1))" "$@"; }
+ramp || loss=1
 # milan-mediad's -F default: each PDU's presentation time is the time it is sent for plus this plus the PTO
 FIXED=125000
 echo "--- sent-for time to wire (latency-peer; the spread is the host's: no SCHED_FIFO here) ---"
@@ -213,7 +228,15 @@ python3 -I "$HERE/pace.py" veth0 veth1 "$MEDIAD" "$TMP/mediad-p.log" || fail=1
 # the last stream check is done: the watch of the host ends
 stop_watch
 
-if [ "$fail" -ne 0 ]; then
+# A refusal may account only for the one loss; every unrelated assertion must still pass.
+if [ "$loss" -ne 0 ] && [ "$fail" -eq 0 ]; then
+	aaf --json > "$TMP/aaf.json" || true
+	ramp --json > "$TMP/ramp.json" || true
+	rc=0
+	python3 -I "$HERE/talker_wait.py" grade "$TMP" "$u0" "$o0" "$u1" "$o1" || rc=$?
+	[ "$rc" -ne 3 ] || exit 3
+fi
+if [ "$fail" -ne 0 ] || [ "$loss" -ne 0 ]; then
 	echo "--- milan-mediad ---"; cat "$TMP/mediad.log"
 	echo "--- milan-mediad, for the pace ---"; cat "$TMP/mediad-p.log"
 	echo "--- milan-ctrld ---"; cat "$TMP/ctrld.log"

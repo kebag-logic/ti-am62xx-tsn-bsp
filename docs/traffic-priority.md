@@ -71,6 +71,20 @@ CPU service priorities:
 - Best effort is SCHED_OTHER at nice 19 (`AVB_NAPI_BE_PRIO=0`, `AVB_NAPI_BE_NICE=19` in `avb.env`): RX flows 1 and 0, bulk and spare.
 - TX channel 0 also carries ATDECC and MAAP, so its thread stays SCHED_FIFO 38.
 - So best effort shares CPU 0 with logins and the bulk cgroup instead of holding it.
+  - The price: while a login starts many programs, ordinary traffic from the cable waits.
+
+    With sixteen starts every 5 s, pings waited 30 to 90 ms.
+
+    This is accepted, because best effort comes last by design.
+  - Audio, the clock and control do not wait with it, because their threads have real-time priority.
+
+    Measured on a PocketBeagle 2 with the same loop:
+
+    303 s of audio under full load without a lost sample, and every ATDECC question over USB answered within 2.9 ms.
+
+    In an earlier run without audio, all 19,290 Sync messages arrived.
+
+    These are measurements, not guarantees.
 - The usb0 relay threads stay at SCHED_FIFO 20 (`AVB_RELAY_PRIO`).
 - Every class's NAPI threads on CPU 0 have priorities no other class has.
 - With the loops, class A's two RX threads share 68.
