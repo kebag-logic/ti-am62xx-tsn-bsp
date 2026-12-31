@@ -32,7 +32,12 @@ class Codec(unittest.TestCase):
     PPM = 150.0
     N = 12 * jack.RATE                              # the recording's frames
     ENOUGH = jack.frames_to_count(N)                # the count of a report that has seen them all
-    LATENCY = "jack latency 1200 us measured after placement"
+
+    @staticmethod
+    def latency(us: int, skipped: int) -> str:
+        return f"jack latency {us} us measured after placement 1 (1 since the last line), {skipped} frames skipped"
+
+    LATENCY = latency(1500, 72)
 
     @staticmethod
     def report(frames: int, underruns: int, jumps: int = 0, state: str = "active, locked", pitch: int = 999850) -> str:
@@ -85,6 +90,31 @@ class Codec(unittest.TestCase):
         }.items():
             with self.subTest(name):
                 self.assertEqual(len(self.failed_rows(reports)), 2)
+
+    def test_the_latency_measured(self):
+        # a path of 1100 us and the converter's 16 frames: 1375 us at least, and at most half of the 8 ms queue.
+        # 1666 us can have been 1666667 ns, frame 80; 1749 us at most 1749999 ns, still frame 83
+        reports = [self.report(100, 3), self.report(600_000, 3)]
+        for us, skipped in (1375, 66), (1666, 79), (1666, 80), (1737, 83), (1749, 83), (4000, 192):
+            with self.subTest(us=us, skipped=skipped):
+                self.assertEqual(self.failed_rows(reports, early=(self.latency(us, skipped),)), [])
+        for name, us, skipped in (("without the converter's frames", 1062, 51), ("one frame too few", 1354, 64),
+                                  ("more than is made up", 4021, 192), ("nothing skipped", 1500, 0),
+                                  ("the frame of the next us", 1749, 84),
+                                  ("one frame skipped too many", 1500, 73)):
+            with self.subTest(name):
+                failed = self.failed_rows(reports, early=(self.latency(us, skipped),))
+                self.assertEqual(len(failed), 1, failed)
+                self.assertIn("logged the latency", failed[0])
+
+    def test_a_latency_line_that_is_not_whole(self):
+        for name, line in (("cut short", "jack latency 9000 us measured after placement 2"),
+                           ("a count below 0", self.latency(1651, -79)),
+                           ("no measurement", self.latency(1500, 72).replace("1500 ", ""))):
+            with self.subTest(name):
+                failed = self.failed_rows([self.report(100, 3), line, self.report(600_000, 3)])
+                self.assertEqual(len(failed), 1, failed)
+                self.assertIn("not understood", failed[0])
 
     def test_what_comes_after_the_end_cures_nothing(self):
         r = self.report
