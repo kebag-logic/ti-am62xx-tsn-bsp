@@ -84,7 +84,7 @@ static _Atomic bool user_waits;         /* for the mutex, or is through */
 static pthread_t user;
 static bool user_there;
 static bool keep_lock;                  /* the user's first step comes while the restart has the lock */
-static _Atomic bool user_stepped;
+static _Atomic bool user_came;          /* to its first step, or to the lock that the restart has */
 static void *user_switches(void *unused);
 static void say(char c) { size_t n = strlen(said); if (n + 1 < sizeof(said)) said[n] = c, said[n + 1] = 0; }
 static bool reset_waits;                /* the interrupt thread has a reset in hand and waits for the lock */
@@ -95,6 +95,8 @@ static void take(spinlock_t *l)
 		say('L');
 		return;
 	}
+	if (is_user)
+		user_came = true;
 	pthread_mutex_lock(&l->real);
 	l->held = has_lock = true;
 }
@@ -104,7 +106,8 @@ static void give(spinlock_t *l)
 		say('L');
 		return;
 	}
-	while (keep_lock && user_there && !is_user && !user_stepped)
+	/* not with the mutex, which the user may wait for */
+	while (keep_lock && user_there && !is_user && !has_mutex && !user_came)
 		sched_yield();
 	l->held = has_lock = false;
 	pthread_mutex_unlock(&l->real);
@@ -131,13 +134,15 @@ static void disable_work_sync(struct work_struct *work) { work->due = false; wor
 /* a step of the restart or of the user: with the pull-up's mutex, without the lock */
 static void step(char c)
 {
-	while (keep_lock && is_user && !user_stepped && !dwc.lock.held)
+	if (is_user)
+		user_waits = true;      /* or it came past the mutex */
+	while (keep_lock && is_user && !user_came && !dwc.lock.held)
 		sched_yield();
 	if (has_lock || !has_mutex)
 		say('L');
 	say(is_user ? c - 'a' + 'A' : c);
 	if (is_user)
-		user_stepped = true;
+		user_came = true;
 	if (is_user || switched_in != c)
 		return;
 	/* the user comes in here, and gets as far as the mutex or through */
@@ -227,7 +232,7 @@ static void begin(void)
 	now = 7 * MS;                   /* soon after the boot */
 	lines = asked = halt_fails = connect_fails = switched_in = 0;
 	reset_waits = and_on = switch_failed = irq_freed = user_waits = user_there = false;
-	keep_lock = user_stepped = has_lock = has_mutex = false;
+	keep_lock = user_came = has_lock = has_mutex = false;
 	line[0] = said[0] = 0;
 }
 static void event(u32 raw)
