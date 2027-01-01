@@ -419,7 +419,7 @@ mutant 28 check-playout-gate 'line:^FAIL .*refused \(L0' <<'M'
 		return -4;
 	}
 M
-# 29: an admitted span write on odd frames reports a refusal
+# 29: every other admitted span write reports a refusal: the test writes 6 frames at a time
 mutant 29 check-playout-stress 'line:^test_playout_stress: FAIL.* [1-9][0-9]* calls off their gate loads' <<'M'
 	long written = span(p, gen, f, off, n, stride, samples, frames, from);
 	leave(p);
@@ -427,7 +427,7 @@ mutant 29 check-playout-stress 'line:^test_playout_stress: FAIL.* [1-9][0-9]* ca
 ----
 	long written = span(p, gen, f, off, n, stride, samples, frames, from);
 	leave(p);
-	return f & 1 ? -1 : written;
+	return f / 6 & 1 ? -1 : written;
 M
 
 # 30: every placement 17 frames (354 us) ahead of the frame it should take:
