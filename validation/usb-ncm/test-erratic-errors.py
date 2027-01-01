@@ -84,7 +84,8 @@ static _Atomic bool user_waits;         /* for the mutex, or is through */
 static pthread_t user;
 static bool user_there;
 static bool keep_lock;                  /* the user's first step comes while the restart has the lock */
-static _Atomic bool user_came;          /* to its first step, or to the lock that the restart has */
+static _Atomic bool user_came;          /* to its first step, or to the lock that the restart has, or is through */
+static _Atomic bool restart_over;       /* it takes the lock no more */
 static void *user_switches(void *unused);
 static void say(char c) { size_t n = strlen(said); if (n + 1 < sizeof(said)) said[n] = c, said[n + 1] = 0; }
 static bool reset_waits;                /* the interrupt thread has a reset in hand and waits for the lock */
@@ -136,7 +137,7 @@ static void step(char c)
 {
 	if (is_user)
 		user_waits = true;      /* or it came past the mutex */
-	while (keep_lock && is_user && !user_came && !dwc.lock.held)
+	while (keep_lock && is_user && !user_came && !dwc.lock.held && !restart_over)
 		sched_yield();
 	if (has_lock || !has_mutex)
 		say('L');
@@ -217,7 +218,7 @@ static void *user_switches(void *unused)
 		irq_freed = false;
 		switch_failed |= dwc3_gadget_pullup(NULL, 1) != 0;
 	}
-	user_waits = true;
+	user_waits = user_came = true;
 	return NULL;
 }
 
@@ -232,7 +233,7 @@ static void begin(void)
 	now = 7 * MS;                   /* soon after the boot */
 	lines = asked = halt_fails = connect_fails = switched_in = 0;
 	reset_waits = and_on = switch_failed = irq_freed = user_waits = user_there = false;
-	keep_lock = user_came = has_lock = has_mutex = false;
+	keep_lock = user_came = restart_over = has_lock = has_mutex = false;
 	line[0] = said[0] = 0;
 }
 static void event(u32 raw)
@@ -264,6 +265,7 @@ static void work(void)
 		dwc.erratic_work.func(&dwc.erratic_work);
 	else
 		say('0');
+	restart_over = true;
 	if (user_there)
 		pthread_join(user, NULL);
 	if (look_at_the_end)
