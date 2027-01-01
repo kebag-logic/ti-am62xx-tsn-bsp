@@ -15,15 +15,15 @@ healthy reset reported after 3.7 ms, its end 61.6 ms later. Wanted:
   - none when the errors ended before the work ran, when the gadget is switched off, or when the driver's own recovery
     is under way or has taken over;
   - a gadget that the user switches off, or off and on, while the work runs ends as the user wants it: never two
-    connects in a row, never one without the interrupt;
+    connects in a row, never one without the interrupt, also when its first step comes while the work has the lock;
   - after a restart, 64 more errors before the next one;
   - a controller that does not halt in time connected all the same, with each step's error in the log;
   - the look before the restart taken with the lock: a reset that waits for the lock is seen;
   - the work set up before the gadget is there, none left over when the driver goes, and the driver as new when it
     comes back.
 The model calls the work when the case says so. It has one other thread, the user's switch, and an event that comes
-when a lock is taken. What a real controller does at the disconnect, and
-whether that brings the host back, it cannot say.
+when a lock is taken. Each thread answers only for the lock and the mutex that it holds itself. What a real controller
+does at the disconnect, and whether that brings the host back, it cannot say.
 Needs a C compiler. Exits nonzero on failure.
 """
 from pathlib import Path
@@ -60,7 +60,7 @@ struct work_struct { void (*func)(struct work_struct *work); bool due, disabled;
 struct dwc3_trb { u32 bpl, bph, size, ctrl; };
 struct usb_gadget { int unused; };
 struct mutex { pthread_mutex_t real; _Atomic bool held; };
-typedef struct { int held; } spinlock_t;
+typedef struct { pthread_mutex_t real; _Atomic bool held; } spinlock_t;
 struct dwc3 {
 	void *dev; int irq_gadget; spinlock_t lock; struct mutex connect_mutex; struct work_struct erratic_work, err_recovery_work;
 	enum dwc3_err_state err_state; _Atomic bool softconnect, pullups_connected;
@@ -79,38 +79,71 @@ static bool and_on;                     /* and on again */
 static bool switch_failed;              /* the UDC core takes any value but 0 as a failure */
 static bool irq_freed, look_at_the_end; /* what the lock last guarded: a full row, or the flag still set */
 static __thread bool is_user;
+static __thread bool has_lock, has_mutex; /* this thread's own: what the other one holds is no fault of a step */
 static _Atomic bool user_waits;         /* for the mutex, or is through */
 static pthread_t user;
 static bool user_there;
+static bool keep_lock;                  /* the user's first step comes while the restart has the lock */
+static _Atomic bool user_came;          /* to its first step, or to the lock that the restart has, or is through */
+static _Atomic bool restart_over;       /* it takes the lock no more */
 static void *user_switches(void *unused);
 static void say(char c) { size_t n = strlen(said); if (n + 1 < sizeof(said)) said[n] = c, said[n + 1] = 0; }
 static bool reset_waits;                /* the interrupt thread has a reset in hand and waits for the lock */
 static void waiting_reset(void);
-#define spin_lock_irqsave(l, flags) do { (flags) = 0; waiting_reset(); if ((l)->held++) say('L'); } while (0)
-#define spin_unlock_irqrestore(l, flags) do { (void)(flags); look(); (l)->held--; } while (0)
+static void take(spinlock_t *l)
+{
+	if (has_lock) {
+		say('L');
+		return;
+	}
+	if (is_user)
+		user_came = true;
+	pthread_mutex_lock(&l->real);
+	l->held = has_lock = true;
+}
+static void give(spinlock_t *l)
+{
+	if (!has_lock) {
+		say('L');
+		return;
+	}
+	/* not with the mutex, which the user may wait for */
+	while (keep_lock && user_there && !is_user && !has_mutex && !user_came)
+		sched_yield();
+	l->held = has_lock = false;
+	pthread_mutex_unlock(&l->real);
+}
+#define spin_lock_irqsave(l, flags) do { (flags) = 0; waiting_reset(); take(l); } while (0)
+#define spin_unlock_irqrestore(l, flags) do { (void)(flags); look(); give(l); } while (0)
 static void look(void) { look_at_the_end = dwc.erratic_errors || dwc.erratic_restarting; }
 static void mutex_lock(struct mutex *m)
 {
-	if (dwc.lock.held)
+	if (has_lock)
 		say('L');
 	if (is_user)
 		user_waits = true;
 	pthread_mutex_lock(&m->real);
-	m->held = true;
+	m->held = has_mutex = true;
 }
-static void mutex_unlock(struct mutex *m) { m->held = false; pthread_mutex_unlock(&m->real); }
+static void mutex_unlock(struct mutex *m) { m->held = has_mutex = false; pthread_mutex_unlock(&m->real); }
 enum { system_dfl_wq };
 static void queue_work(int wq, struct work_struct *work) { (void)wq; work->due = !work->disabled; asked++; }
 static void cancel_work_sync(struct work_struct *work) { work->due = false; }
 static void disable_work_sync(struct work_struct *work) { work->due = false; work->disabled = true; }
 #define INIT_WORK(work, f) (*(work) = (struct work_struct){ .func = (f) })
 
-/* a step of the restart: with the pull-up's mutex, without the lock */
+/* a step of the restart or of the user: with the pull-up's mutex, without the lock */
 static void step(char c)
 {
-	if (dwc.lock.held || !dwc.connect_mutex.held)
+	if (is_user)
+		user_waits = true;      /* or it came past the mutex */
+	while (keep_lock && is_user && !user_came && !dwc.lock.held && !restart_over)
+		sched_yield();
+	if (has_lock || !has_mutex)
 		say('L');
 	say(is_user ? c - 'a' + 'A' : c);
+	if (is_user)
+		user_came = true;
 	if (is_user || switched_in != c)
 		return;
 	/* the user comes in here, and gets as far as the mutex or through */
@@ -185,7 +218,7 @@ static void *user_switches(void *unused)
 		irq_freed = false;
 		switch_failed |= dwc3_gadget_pullup(NULL, 1) != 0;
 	}
-	user_waits = true;
+	user_waits = user_came = true;
 	return NULL;
 }
 
@@ -200,6 +233,7 @@ static void begin(void)
 	now = 7 * MS;                   /* soon after the boot */
 	lines = asked = halt_fails = connect_fails = switched_in = 0;
 	reset_waits = and_on = switch_failed = irq_freed = user_waits = user_there = false;
+	keep_lock = user_came = restart_over = has_lock = has_mutex = false;
 	line[0] = said[0] = 0;
 }
 static void event(u32 raw)
@@ -207,9 +241,9 @@ static void event(u32 raw)
 	union dwc3_event event = { .raw = raw };
 
 	/* as the interrupt thread calls it */
-	dwc.lock.held = 1;
+	take(&dwc.lock);
 	dwc3_process_event_entry(&dwc, &event);
-	dwc.lock.held = 0;
+	give(&dwc.lock);
 }
 static void device_event(int what) { event(1 | what << 8); }
 static void waiting_reset(void)
@@ -231,6 +265,7 @@ static void work(void)
 		dwc.erratic_work.func(&dwc.erratic_work);
 	else
 		say('0');
+	restart_over = true;
 	if (user_there)
 		pthread_join(user, NULL);
 	if (look_at_the_end)
@@ -259,7 +294,8 @@ static void usb_del_gadget(struct usb_gadget *gadget)
 	dwc.softconnect = dwc.pullups_connected = false;
 }
 
-/* said: d disconnected, g the functions told, i no event in hand, c connected, L a lock held or missing, 0 no work,
+/* said: d disconnected, g the functions told, i no event in hand, c connected, L its thread has the lock or not the
+ * mutex, 0 no work,
  * l the row or the flag not cleared with the lock; in capitals the user's; X connected twice, N without the interrupt */
 static void want(const char *name, const char *order, int asks)
 {
@@ -331,6 +367,8 @@ int main(void)
 	};
 	struct usb_gadget gadget;
 	int64_t from;
+
+	setvbuf(stdout, NULL, _IOLBF, 0);       /* what a hang interrupts is not lost */
 
 	/* the traced loss: the host's first reset is seen, its second is not */
 	begin();
@@ -481,6 +519,13 @@ int main(void)
 	want("switched off and on during the connect", "dgicIDIC", 1);
 
 	begin();
+	errors(64);
+	switched_in = 'c';
+	and_on = keep_lock = true;
+	work();
+	want("the same, its first step while the restart holds the lock", "dgicIDIC", 1);
+
+	begin();
 	halt_fails = 1;
 	errors(64);
 	work();
@@ -565,7 +610,7 @@ def main():
     try:
         sys.exit(subprocess.run([str(program)], timeout=60).returncode)
     except subprocess.TimeoutExpired:
-        sys.exit("FAIL: the model hangs: a mutex left held?")
+        sys.exit("FAIL: the model hangs: a lock left held, or never taken?")
 
 
 if __name__ == "__main__":

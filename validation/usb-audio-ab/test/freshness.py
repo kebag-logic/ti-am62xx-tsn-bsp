@@ -29,7 +29,7 @@ class FreshnessTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"])
         self.addCleanup(self.tmp.cleanup)
 
-    def make_run(self, *, second=1001, events=None, ramp=False, now=1004.1):
+    def make_run(self, *, second=1001, sampled=0, events=None, ramp=False, now=1004.1):
         run = run_ab.Run.__new__(run_ab.Run)
         run.o = Path(self.tmp.name)
         run.bench = types.SimpleNamespace(now=lambda: now)
@@ -38,7 +38,7 @@ class FreshnessTests(unittest.TestCase):
         run.ending = False
         run.t0 = 1000
         run.second = second
-        run.sampled = 0
+        run.sampled = sampled
         run.looked = 1000
         run.read = {}
         run.ramp = ramp
@@ -65,6 +65,31 @@ class FreshnessTests(unittest.TestCase):
         with self.assertRaises(run_ab.Stop) as caught:
             run.latch()
         self.assertIn("newest second is 1001", str(caught.exception))
+
+    def test_stopped_sampler_is_refused(self):
+        run = self.make_run(second=1004, sampled=1001)
+        with self.assertRaises(run_ab.Stop) as caught:
+            run.latch()
+        self.assertIn("no sample for 3.1 s", str(caught.exception))
+
+    def test_pause_between_reading_and_judging(self):
+        run = self.make_run(second=1001, events='{"ev":"second","t":1003}\n')
+        clock = [1004.1]
+        run.bench.now = lambda: clock[0]
+        read_last = run.new_records
+
+        def pause():
+            clock[0] += 2.5
+            return read_last()
+
+        run.new_records = pause
+        try:
+            run.latch()
+        except run_ab.Stop as error:
+            self.fail(f"a pause of the tool made a fresh event old: {error}")
+        with self.assertRaises(run_ab.Stop) as caught:      # the writer has stopped since: the next look says so
+            run.latch()
+        self.assertIn("newest second is 1003, now 1006.6", str(caught.exception))
 
     def test_malformed_event_while_ramp_active_is_refused(self):
         run = self.make_run(second=1004, events="{not json}\n", ramp=True)

@@ -171,7 +171,9 @@ Level: Operator. The observer reads all complete new records before judging
 their age. If the observer itself was delayed, a fresh event already on disk
 therefore keeps the run alive. The 3 s limit still refuses a stopped writer;
 broken or missing events still stop the run. To change the observation order,
-keep the four cases in `test/freshness.py` passing; do not extend the age limit.
+keep the cases in `test/freshness.py` passing; do not extend the age limit. The
+age is taken at a time before the reading, so a pause of the observer between
+reading and judging does not count either.
 
 After the first ramp frame, the tool reads what the reader and the sampler write, every 0.1 s in every wait. It stops on:
 
