@@ -16,7 +16,9 @@
 # the mode it runs in. restart-media starts milan-mediad alone again, with the
 # profile as it is then, and starts none that was stopped.
 # start-stop-daemon and chrt are stubs that record each daemon's command line;
-# private user and mount namespaces give the script a /run of its own.
+# private user and mount namespaces give the script a /run of its own, and for
+# its waits at a stop a /proc/uptime that only these waits move: no time here
+# is the computer's.
 #
 # usage: run-bridge-args.sh [SHELL]   (sh; the board's is busybox ash)
 
@@ -352,8 +354,10 @@ check "stop: the record put back" "-z" "$(cat "$TMP/undone")"
 cat > "$TMP/bin/logger" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$SYSLOG"
+PATH=${PATH#*:}         # the computer's own sleep
 exec sleep 20
 EOF
+echo "1000.00 0.00" > "$TMP/uptime"
 # -z: whether the record's owner had ended by then; one that its parent has not cleared yet (state Z) has
 cat > "$TMP/bin/milan-mediad" <<'EOF'
 #!/bin/sh
@@ -361,13 +365,13 @@ if grep -q '^State:[[:space:]]*[^Z[:space:]]' "/proc/$(cat "$ENDS")/status" 2>/d
 else echo "$* after it"; fi >> "$UNDONE"
 EOF
 chmod +x "$TMP/bin/logger"
-# usage: ends.py PIDFILE HOW HELD CLEARED: a stand-in whose PID goes to PIDFILE, and how it ended to PIDFILE.end
+# usage: ends.py PIDFILE HOW HELD CLEARED: a stand-in whose PID goes to PIDFILE, and how and when it ended to PIDFILE.end
 #   HOW      ends: at SIGTERM; deaf: it ignores SIGTERM; thread: deaf too, and its first thread has ended
-#   HELD     seconds that its end takes after the SIGKILL, as in a driver that does not let it go: 0, not at all
-#   CLEARED  seconds from its end until its parent clears it
+#   HELD     held: its end waits for PIDFILE.go after the SIGKILL, as in a driver that does not let it go; free: it does not
+#   CLEARED  kept: its parent does not clear it while this test runs; cleared: at once
 cat > "$TMP/ends.py" <<'EOF'
 import ctypes, os, platform, signal, sys, threading, time
-pidfile, how, held, cleared = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+pidfile, how, held, kept = sys.argv[1], sys.argv[2], sys.argv[3] == "held", sys.argv[4] == "kept"
 libc = ctypes.CDLL(None, use_errno=True)
 PTRACE_CONT, PTRACE_SEIZE, PTRACE_O_TRACEEXIT, PTRACE_EVENT_EXIT = 7, 0x4206, 0x40, 6
 
@@ -381,8 +385,12 @@ def ptrace(request, pid, data):
         sys.exit(f"ptrace {request}: {os.strerror(ctypes.get_errno())}")
 
 def rest():
-    time.sleep(40)
+    time.sleep(120)
     os._exit(0)
+
+def wait_for(name):
+    while os.path.isdir(os.path.dirname(pidfile)) and not os.path.exists(name):     # or until this test is over
+        time.sleep(0.01)
 
 if how != "ends":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -401,42 +409,72 @@ write(pidfile, str(pid))
 if held:
     while os.waitpid(pid, 0)[1] >> 16 != PTRACE_EVENT_EXIT:
         ptrace(PTRACE_CONT, pid, 0)
-    time.sleep(held)
+    wait_for(pidfile + ".go")
     ptrace(PTRACE_CONT, pid, 0)
 end = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-write(pidfile + ".end", f"signal {end.si_status}" if end.si_code == os.CLD_KILLED else f"exit {end.si_status}")
-time.sleep(cleared)
+how = "signal" if end.si_code == os.CLD_KILLED else "exit"
+write(pidfile + ".end", f"{how} {end.si_status} at {open('/proc/uptime').read().split()[0]}")
+if kept:
+    wait_for(pidfile + ".never")
 os.waitpid(pid, 0)
 EOF
+# the script's clock during a stop, from 1000.00 on: a turn of its wait first lets happen what is due at this time
+# ($TMP/due), then the clock goes on by the turn
+mount --bind "$TMP/uptime" /proc/uptime
+sleep=$(command -v sleep)
+cat > "$TMP/turn" <<EOF
+#!/bin/sh
+ended() {
+	i=0
+	while [ ! -s "\$ENDS.end" ]; do
+		[ "\$i" -lt 6000 ] || echo "it goes on for a minute" > "\$ENDS.end"
+		$sleep 0.01
+		i=\$((i + 1))
+	done
+}
+read -r now _ < /proc/uptime
+. "$TMP/due"
+now=\$((\${now%.*}\${now#*.} + \$(awk "BEGIN { print \${TURN:-\$1} * 100 }")))
+echo "\$((now / 100)).\$(printf %02d \$((now % 100))) 0.00" > /proc/uptime
+EOF
+chmod +x "$TMP/turn"
 # <name> <how> <held> <cleared>: it runs, as milan-mediad, with a record
 stands_in() {
 	python3 "$TMP/ends.py" "$TMP/$1" "$2" "$3" "$4" &
 	i=0
-	while [ ! -s "$TMP/$1" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+	while [ ! -s "$TMP/$1" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 	pid=$(cat "$TMP/$1")
 	cp "$TMP/$1" /run/avb/milan-mediad.pid
 	: > /run/avb/loops-undo
 }
-# <name>: stop with it, its answers in $TMP/<name>.*; $t the seconds it took
+# <name> <due>: stop with it, its answers in $TMP/<name>.*; $t the clock after it. DUE is shell code for the turns of
+# the wait: $now is the time, "ended" waits for the stand-in's end, a minute at most
 stops() {
 	: > "$TMP/$1.log"
-	t=$(date +%s)
+	echo "$2" > "$TMP/due"
+	echo "1000.00 0.00" > /proc/uptime
+	mv "$TMP/turn" "$TMP/bin/sleep"
 	SYSLOG=$TMP/$1.log ENDS=$TMP/$1 UNDONE=$TMP/$1.undone bridge stop 2> "$TMP/$1.err"
-	t=$(($(date +%s) - t))
+	mv "$TMP/bin/sleep" "$TMP/turn"
+	read -r t _ < /proc/uptime
 }
-# <file> <lines>: it has them, within 5 s
+# <file> <lines>: it has them, within a minute
 has_lines() {
 	i=0
-	while [ "$(wc -l < "$1")" -lt "$2" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+	while [ "$(wc -l < "$1")" -lt "$2" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 }
-# <name> <how> <held> <cleared>: a stop that has to end in the SIGKILL, 3 s after the SIGTERM
-killed() {
-	stands_in "$@"
-	stops "$1"
+# <name>: how and when it ended, within a minute
+end_of() {
 	i=0
-	while [ ! -s "$TMP/$1.end" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-	says "stop, $1: ended by SIGKILL" "signal 9" "$(cat "$TMP/$1.end" 2>&1)"
-	says "stop, $1: not before 3 s, and nothing holds it up" "3 to 8 s" "$([ "$t" -ge 3 ] && [ "$t" -le 8 ] && echo "3 to 8 s" || echo "$t s")"
+	while [ ! -s "$TMP/$1.end" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+	cat "$TMP/$1.end" 2>&1
+}
+at_kill='! grep -q "SIGKILL sent" "$ENDS.err" || ended'
+# <name> <how> <held> <cleared> [due]: a stop that has to end in the SIGKILL, 3 s after the SIGTERM
+killed() {
+	stands_in "$1" "$2" "$3" "$4"
+	stops "$1" "${5:-$at_kill}"
+	[ "$3" = held ] || says "stop, $1: ended by SIGKILL after 3 s" "signal 9 at 1003.00" "$(end_of "$1")"
 }
 sent='still present after 3 s'
 gone_late='is still there 1 s after the SIGKILL'
@@ -450,62 +488,65 @@ killed_once() {
 	says "stop, $1: said" "milan-bridge: milan-mediad $sent, SIGKILL sent" "$(cat "$TMP/$1.err")"
 	says "stop, $1: the record put back once it is gone" "-z after it" "$(cat "$TMP/$1.undone" 2>&1)"
 }
-killed late deaf 0.3 0
+killed late deaf held cleared 'case $now in 1003.30) : > "$ENDS.go"; ended ;; esac'
+says "stop, late: waited for, 0.3 s" "signal 9 at 1003.30" "$(end_of late)"
 killed_once late
-killed stuck deaf 5 0
+killed stuck deaf held cleared :
+: > "$TMP/stuck.go"
+says "stop, stuck: killed, and not waited for" "signal 9 at 1004.00" "$(end_of stuck)"
 has_lines "$TMP/stuck.log" 2
 says "stop, stuck: both errors in the log" \
 	"-t milan-bridge -p daemon.err milan-mediad (pid $pid) $gone_late
 -t milan-bridge -p daemon.err milan-mediad (pid $pid) $sent: SIGKILL sent" "$(sort "$TMP/stuck.log")"
 says "stop, stuck: said" "milan-bridge: milan-mediad $sent, SIGKILL sent
 milan-bridge: milan-mediad $gone_late" "$(cat "$TMP/stuck.err")"
-says "stop, stuck: 3 s and then 1 s" "4 to 6 s" "$([ "$t" -ge 4 ] && [ "$t" -le 6 ] && echo "4 to 6 s" || echo "$t s")"
+says "stop, stuck: 3 s and then 1 s" 1004.00 "$t"
 rm "$TMP/bin/date"
 
 # its first thread has ended, which shows it in state Z: another may still hold the sound card
-killed thread thread 0 0
+killed thread thread free cleared
 killed_once thread
 
 # a CPU so full that each turn of the script's wait takes 1 s: the grace is 3 s all the same. And killed, but not
 # cleared by its parent: it is gone
-sleep=$(command -v sleep)
-printf '#!/bin/sh\nexec %s 1\n' "$sleep" > "$TMP/bin/sleep"
-chmod +x "$TMP/bin/sleep"
-killed slow deaf 0 5
-rm "$TMP/bin/sleep"
+export TURN=1
+killed slow deaf free kept
+unset TURN
 killed_once slow
 
 # another start writes its own PID during the wait: the one that was asked to end is waited for and killed, the new
 # one is left alone, and so is its file
-sleep 60 &
+sleep 120 &
 other=$!
-{ sleep 1; echo "$other" > /run/avb/milan-mediad.pid; } &
-killed replaced deaf 0 0
+killed replaced deaf free cleared "case \$now in 1001.00) echo $other > /run/avb/milan-mediad.pid ;; esac; $at_kill"
 has_lines "$TMP/replaced.log" 1
 says "stop, replaced: one error in the log" "-t milan-bridge -p daemon.err milan-mediad (pid $pid) $sent: SIGKILL sent" "$(cat "$TMP/replaced.log")"
 says "stop, replaced: the new one runs, and its file is there" "0 $other" "$(kill -0 "$other" 2>/dev/null; echo $?) $(cat /run/avb/milan-mediad.pid 2>&1)"
 kill "$other"
 # <name>: a stop that finds it ended: its PID may be another program's by the next stop, so no file keeps it
 forgotten() {
-	stops "$1"
+	stops "$1" :
 	says "stop, $1: no PID file is left" "" "$(ls /run/avb/milan-mediad.pid 2>/dev/null)"
 	says "stop, $1: nobody is asked to end" "" "$(cat "$TMP/$1.err" "$TMP/$1.log")"
 }
-stands_in "ended before" ends 0 8
+stands_in "ended before" ends free kept
 kill "$pid"
-i=0
-while [ ! -s "$TMP/ended before.end" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+end_of "ended before" > /dev/null
 says "ended before the stop, not cleared: still in /proc" 0 "$(kill -0 "$pid" 2>/dev/null; echo $?)"
 forgotten "ended before"
-stands_in "gone before" ends 0 0
+stands_in "gone before" ends free cleared
 kill "$pid"
 while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
 forgotten "gone before"
 
 # it ends at the SIGTERM, but its parent has not cleared it: gone at once, no SIGKILL, no error
-stands_in ended ends 0 8
-stops ended
-says "stop, ended and not cleared: nobody waits for it" "under 3 s" "$([ "$t" -lt 3 ] && echo "under 3 s" || echo "$t s")"
+stands_in ended ends free kept
+stops ended ended
+says "stop, ended and not cleared: at the SIGTERM" "signal 15 at 1000.00" "$(end_of ended)"
+case "$t" in
+1000.00 | 1000.10) echo "PASS stop, ended and not cleared: nobody waits for it" ;;     # its end may take one look more
+*) echo "FAIL stop, ended and not cleared: nobody waits for it: $t"; fail=1 ;;
+esac
 says "stop, ended and not cleared: no error" "" "$(cat "$TMP/ended.err" "$TMP/ended.log")"
 says "stop, ended and not cleared: the record put back" "-z after it" "$(cat "$TMP/ended.undone" 2>&1)"
 # nor does it keep the next one from starting
