@@ -83,8 +83,12 @@ check() { # <what> <expected> <milan-ctrld's command line>
 	esac
 }
 
-bridge() { # <start|stop|restart-media>
-	PATH=$TMP/bin:$PATH AVB_ENV=$TMP/avb.env STUB_LOG=$TMP/log "$RUNSH" "$HERE/../scripts/milan-bridge.sh" "$1" > /dev/null
+bridge() { # <start|stop|restart-media>; one that runs for five minutes does not end, however busy the computer is
+	rc=0
+	PATH=$TMP/bin:$PATH AVB_ENV=$TMP/avb.env STUB_LOG=$TMP/log \
+		timeout -k 10 300 "$RUNSH" "$HERE/../scripts/milan-bridge.sh" "$1" > /dev/null || rc=$?
+	case $rc in 124 | 137) echo "FAIL $1: it does not end"; exit 1 ;; esac
+	return "$rc"
 }
 
 bridge start
@@ -439,7 +443,7 @@ ended() {
 	done
 }
 read -r now _ < /proc/uptime
-case \$now in 10[6-9]?.*) kill "\$PPID"; exit ;; esac         # a stop that waits for a minute does not end
+[ "\${now%.*}" -lt 1060 ] || { kill "\$PPID"; exit; }         # a stop that waits for a minute does not end
 . "$TMP/due"
 now=\$((\${now%.*}\${now#*.} + \$(awk "BEGIN { print \${TURN:-\$1} * 100 }")))
 echo "\$((now / 100)).\$(printf %02d \$((now % 100))) 0.00" > /proc/uptime
@@ -549,6 +553,7 @@ kill "$other"
 # <name>: a stop that finds it ended: its PID may be another program's by the next stop, so no file keeps it
 forgotten() {
 	stops "$1" :
+	says "stop, $1: it waits for nothing" 1000.00 "$t"
 	says "stop, $1: no PID file is left" "" "$(ls /run/avb/milan-mediad.pid 2>/dev/null)"
 	says "stop, $1: nobody is asked to end" "" "$(cat "$TMP/$1.err" "$TMP/$1.log")"
 }
