@@ -353,9 +353,15 @@ check "stop: the record put back" "-z" "$(cat "$TMP/undone")"
 # a milan-mediad that stops slowly, or not at all, with a logger that a full log queue blocks
 cat > "$TMP/bin/logger" <<'EOF'
 #!/bin/sh
+# it blocks until the stop is over; a stop that waits for it finds it gone after two minutes, with a file "held"
 echo "$*" >> "$SYSLOG"
 PATH=${PATH#*:}         # the computer's own sleep
-exec sleep 20
+i=0
+while [ -d "${ENDS%/*}" ] && [ ! -e "$ENDS.over" ]; do
+	[ "$i" -lt 1200 ] || { : > "$ENDS.held"; exit; }
+	sleep 0.1
+	i=$((i + 1))
+done
 EOF
 echo "1000.00 0.00" > "$TMP/uptime"
 # -z: whether the record's owner had ended by then; one that its parent has not cleared yet (state Z) has
@@ -433,6 +439,7 @@ ended() {
 	done
 }
 read -r now _ < /proc/uptime
+case \$now in 10[6-9]?.*) kill "\$PPID"; exit ;; esac         # a stop that waits for a minute does not end
 . "$TMP/due"
 now=\$((\${now%.*}\${now#*.} + \$(awk "BEGIN { print \${TURN:-\$1} * 100 }")))
 echo "\$((now / 100)).\$(printf %02d \$((now % 100))) 0.00" > /proc/uptime
@@ -454,9 +461,19 @@ stops() {
 	echo "$2" > "$TMP/due"
 	echo "1000.00 0.00" > /proc/uptime
 	mv "$TMP/turn" "$TMP/bin/sleep"
-	SYSLOG=$TMP/$1.log ENDS=$TMP/$1 UNDONE=$TMP/$1.undone bridge stop 2> "$TMP/$1.err"
+	SYSLOG=$TMP/$1.log ENDS=$TMP/$1 UNDONE=$TMP/$1.undone bridge stop 2> "$TMP/$1.err" ||
+		{ echo "FAIL stop, $1: exit code $?"; fail=1; }
 	mv "$TMP/bin/sleep" "$TMP/turn"
 	read -r t _ < /proc/uptime
+	says "stop, $1: it does not wait for the logger" "" "$(ls "$TMP/$1.held" 2>/dev/null)"
+	: > "$TMP/$1.over"
+}
+# <name> <time> <a turn later>: when the stop was over; its last look may have come just before the end
+over_at() {
+	case "$t" in
+	"$2" | "$3") echo "PASS stop, $1: nothing holds it up after that" ;;
+	*) echo "FAIL stop, $1: nothing holds it up after that: over at $t, not $2 or $3"; fail=1 ;;
+	esac
 }
 # <file> <lines>: it has them, within a minute
 has_lines() {
@@ -469,12 +486,15 @@ end_of() {
 	while [ ! -s "$TMP/$1.end" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
 	cat "$TMP/$1.end" 2>&1
 }
+after_3s=1003.10        # a turn later
 at_kill='! grep -q "SIGKILL sent" "$ENDS.err" || ended'
 # <name> <how> <held> <cleared> [due]: a stop that has to end in the SIGKILL, 3 s after the SIGTERM
 killed() {
 	stands_in "$1" "$2" "$3" "$4"
 	stops "$1" "${5:-$at_kill}"
-	[ "$3" = held ] || says "stop, $1: ended by SIGKILL after 3 s" "signal 9 at 1003.00" "$(end_of "$1")"
+	[ "$3" != held ] || return 0
+	says "stop, $1: ended by SIGKILL after 3 s" "signal 9 at 1003.00" "$(end_of "$1")"
+	over_at "$1" 1003.00 "$after_3s"
 }
 sent='still present after 3 s'
 gone_late='is still there 1 s after the SIGKILL'
@@ -490,6 +510,7 @@ killed_once() {
 }
 killed late deaf held cleared 'case $now in 1003.30) : > "$ENDS.go"; ended ;; esac'
 says "stop, late: waited for, 0.3 s" "signal 9 at 1003.30" "$(end_of late)"
+over_at late 1003.30 1003.40
 killed_once late
 killed stuck deaf held cleared :
 : > "$TMP/stuck.go"
@@ -510,7 +531,9 @@ killed_once thread
 # a CPU so full that each turn of the script's wait takes 1 s: the grace is 3 s all the same. And killed, but not
 # cleared by its parent: it is gone
 export TURN=1
+after_3s=1004.00
 killed slow deaf free kept
+after_3s=1003.10
 unset TURN
 killed_once slow
 
@@ -543,12 +566,10 @@ forgotten "gone before"
 stands_in ended ends free kept
 stops ended ended
 says "stop, ended and not cleared: at the SIGTERM" "signal 15 at 1000.00" "$(end_of ended)"
-case "$t" in
-1000.00 | 1000.10) echo "PASS stop, ended and not cleared: nobody waits for it" ;;     # its end may take one look more
-*) echo "FAIL stop, ended and not cleared: nobody waits for it: $t"; fail=1 ;;
-esac
+over_at ended 1000.00 1000.10
 says "stop, ended and not cleared: no error" "" "$(cat "$TMP/ended.err" "$TMP/ended.log")"
 says "stop, ended and not cleared: the record put back" "-z after it" "$(cat "$TMP/ended.undone" 2>&1)"
+umount /proc/uptime         # the computer's own again
 # nor does it keep the next one from starting
 : > "$TMP/log"
 echo "$pid" > /run/avb/milan-mediad.pid
