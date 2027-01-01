@@ -66,6 +66,25 @@ class FreshnessTests(unittest.TestCase):
             run.latch()
         self.assertIn("newest second is 1001", str(caught.exception))
 
+    def test_pause_between_reading_and_judging(self):
+        run = self.make_run(second=1001, events='{"ev":"second","t":1003}\n')
+        clock = [1004.1]
+        run.bench.now = lambda: clock[0]
+        read_last = run.new_records
+
+        def pause():
+            clock[0] += 2.5
+            return read_last()
+
+        run.new_records = pause
+        try:
+            run.latch()
+        except run_ab.Stop as error:
+            self.fail(f"a pause of the tool made a fresh event old: {error}")
+        with self.assertRaises(run_ab.Stop) as caught:      # the writer has stopped since: the next look says so
+            run.latch()
+        self.assertIn("newest second is 1003, now 1006.6", str(caught.exception))
+
     def test_malformed_event_while_ramp_active_is_refused(self):
         run = self.make_run(second=1004, events="{not json}\n", ramp=True)
         with self.assertRaises(run_ab.Stop) as caught:

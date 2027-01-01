@@ -161,11 +161,13 @@ class Run:
             if due:
                 self.looked = now
                 self.stopped = self.stopped or self.dead_units()
-            # The unit query may block. Read what arrived during it before judging freshness or starting work.
+            # The unit query may block. Read what arrived during it before judging freshness or starting work, and
+            # judge by the time before the reading: a pause of this tool after it makes no record older.
+            before = self.bench.now()
             for look in (self.new_events, self.new_samples, self.new_records):
                 self.stopped = self.stopped or look()
             if due:
-                self.stopped = self.stopped or self.stale_progress()
+                self.stopped = self.stopped or self.stale_progress(before)
         self.stopped = self.stopped or self.signal       # last: a signal may come while a look waits
         check(not self.stopped, self.stopped)
 
@@ -222,9 +224,8 @@ class Run:
         if dead := [u for u, state in self.unit_states(units) if state != "active"]:
             return f"not running: {', '.join(dead)}"
 
-    def stale_progress(self):
-        """No current event or sample for FRESH s, after all pending records were read."""
-        now = self.bench.now()
+    def stale_progress(self, now):
+        """No current event or sample for FRESH s at NOW, a time before all pending records were read."""
         if not self.ending and self.t0 and now - max(self.second, self.t0) > FRESH:
             return f"events.jsonl: its newest second is {self.second}, now {now:.1f}"
         if self.sampled and now - self.sampled > FRESH:
